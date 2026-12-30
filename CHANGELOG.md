@@ -2,6 +2,17 @@
 
 All notable changes to **Snap.Hutao.Wangsheng Funeral Parlor** will be documented in this file.
 
+## [1.0.1] - 2026-12-30
+
+### 修复
+
+- **修复系统托盘图标创建失败（`COMException 0x80004005`）**：[`NotifyIconController`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/UI/Shell/NotifyIconController.cs) 改用独立 `HutaoRuntime.FamilyName`（`Faguox.SnapHutao.WangshengFuneralParlor`）派生托盘 GUID，彻底避免与旧测试版或上游 Snap Hutao 在 Windows Shell 注册表中的路径绑定冲突。
+- **彻底修复祈愿界面角色与武器官方图标不显示**：
+  - 在 [`ImageCacheDownloadOperation`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Core/Caching/ImageCacheDownloadOperation.cs) 中立即拦截 `snaphutaorp.org` / `hutaorp.org` 第三方静态域外发请求，消除缓存锁阻塞与无效重试，同时保留官方卡池 Banner 域名（如 `upload-bbs.mihoyo.com`）。
+  - 固定 [`StaticResourcesEndpoints.Root`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Web/Endpoint/Hutao/StaticResourcesEndpoints.cs) 本地缓存键前缀，防止瞬时 TLS 回退导致写入与读取 SHA-1 键不一致。
+  - 重构 [`OfficialWishIconSyncService`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Service/GachaLog/OfficialWishIconSyncService.cs) 为共享进行中任务 + 8 路并发优先下载角色图标，并新增 `IconsUpdated` 事件与启动诊断日志落盘；[`GachaLogViewModel`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/ViewModel/GachaLog/GachaLogViewModel.cs) 订阅该事件并在手动刷新祈愿后联动刷新页面。
+  - 修复 [`CachedImage`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/UI/Xaml/Control/Image/CachedImage.cs) 首次加载失败清空图片时未重置 `sourceRequest` 导致后续无法重载的问题；为后台官方列表请求补齐 20 秒超时与静默错误处理。
+
 ## [1.0.0] - 2026-12-30
 
 ### 首个正式独立版本发布

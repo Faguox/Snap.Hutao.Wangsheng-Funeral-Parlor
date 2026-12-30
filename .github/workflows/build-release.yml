@@ -60,7 +60,7 @@ jobs:
           } elseif (-not [string]::IsNullOrWhiteSpace($override)) {
             $appVersion = $override.Trim().TrimStart('v')
           } else {
-            $appVersion = "1.0.0-ci.${{ github.run_number }}"
+            $appVersion = "1.0.1-ci.${{ github.run_number }}"
           }
           "app_version=$appVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           Write-Host "Resolved AppVersion: $appVersion"

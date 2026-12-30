@@ -12,7 +12,10 @@ namespace Snap.Hutao.Remastered.Web.Endpoint.Hutao;
 /// </remarks>
 public static class StaticResourcesEndpoints
 {
-    public static string Root { get => ServerDomainService.Current.GetApiRoot(); }
+    // Local ImageCache keys are derived from SHA-1 of these URIs, while third-party downloads
+    // to snaphutaorp.org / hutaorp.org are blocked. Keep the key prefix constant so mid-session
+    // TLS fallbacks never split read and write cache keys across two domains.
+    public static string Root { get => "https://api.snaphutaorp.org"; }
 
     public static Uri UIIconNone { get => StaticRaw("Bg", "UI_Icon_None.png").ToUri(); }
 

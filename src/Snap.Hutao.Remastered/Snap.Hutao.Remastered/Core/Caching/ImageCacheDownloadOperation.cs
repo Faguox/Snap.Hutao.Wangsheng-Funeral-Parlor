@@ -3,6 +3,7 @@
 
 using Snap.Hutao.Remastered.Core.DependencyInjection.Annotation.HttpClient;
 using Snap.Hutao.Remastered.Core.IO;
+using Snap.Hutao.Remastered.Service.GachaLog;
 using Snap.Hutao.Remastered.Web.Endpoint.Hutao;
 using Snap.Hutao.Remastered.Web.Request.Builder;
 using Snap.Hutao.Remastered.Web.Request.Builder.Abstraction;
@@ -26,6 +27,14 @@ public sealed partial class ImageCacheDownloadOperation : IImageCacheDownloadOpe
 
     public async ValueTask DownloadFileAsync(Uri uri, ValueFile baseFile, CancellationToken token = default)
     {
+        // Local-first policy: never contact third-party upstream static mirrors (snaphutaorp.org / hutaorp.org).
+        // Official wish icons are populated directly from MiHoYo/HoYoLAB via OfficialWishIconSyncService,
+        // while official MiHoYo CDN URLs (e.g. gacha event banners on upload-bbs.mihoyo.com) remain allowed.
+        if (OfficialWishIconValidator.IsBlockedUpstreamStaticHost(uri))
+        {
+            throw InternalImageCacheException.Throw($"Blocked third-party static resource download for '{uri.OriginalString}'.");
+        }
+
         using HttpClient httpClient = httpClientFactory.CreateClient(nameof(ImageCacheDownloadOperation));
         try
         {

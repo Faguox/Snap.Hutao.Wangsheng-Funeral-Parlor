@@ -44,6 +44,21 @@ public sealed class OfficialWishIconValidatorTest
         Assert.IsFalse(OfficialWishIconValidator.IsValidIconPayload([]));
     }
 
+    [TestMethod]
+    public void IsBlockedUpstreamStaticHostBlocksThirdPartyMirrorsOnly()
+    {
+        Assert.IsTrue(OfficialWishIconValidator.IsBlockedUpstreamStaticHost(new("https://api.snaphutaorp.org/static/raw/AvatarIcon/UI_AvatarIcon_Ayaka.png")));
+        Assert.IsTrue(OfficialWishIconValidator.IsBlockedUpstreamStaticHost(new("https://static.snaphutaorp.org/raw/test.png")));
+        Assert.IsTrue(OfficialWishIconValidator.IsBlockedUpstreamStaticHost(new("https://snaphutaorp.org/test.png")));
+        Assert.IsTrue(OfficialWishIconValidator.IsBlockedUpstreamStaticHost(new("https://api.hutaorp.org/static/raw/EquipIcon/UI_EquipIcon_Sword_Narukami.png")));
+        Assert.IsTrue(OfficialWishIconValidator.IsBlockedUpstreamStaticHost(new("https://hutaorp.org/test.png")));
+
+        Assert.IsFalse(OfficialWishIconValidator.IsBlockedUpstreamStaticHost(new("https://upload-bbs.mihoyo.com/upload/2020/09/15/banner.png")));
+        Assert.IsFalse(OfficialWishIconValidator.IsBlockedUpstreamStaticHost(new("https://act-webstatic.mihoyo.com/hk4e/e20200928calculate/item_icon/a/b.png")));
+        Assert.IsFalse(OfficialWishIconValidator.IsBlockedUpstreamStaticHost(new("https://not-hutaorp.org/icon.png")));
+        Assert.IsFalse(OfficialWishIconValidator.IsBlockedUpstreamStaticHost(null));
+    }
+
     private static byte[] CreateSyntheticPngHeader(uint width, uint height)
     {
         byte[] data = new byte[64];

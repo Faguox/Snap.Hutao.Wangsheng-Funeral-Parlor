@@ -204,6 +204,7 @@ public sealed partial class CalculateClient
     {
         const int PageSize = 200;
         const int MaxPages = 20;
+        TimeSpan pageTimeout = TimeSpan.FromSeconds(20);
 
         IApiEndpoints apiEndpoints = apiEndpointsFactory.Create(isOversea);
         string referer = isOversea ? apiEndpoints.ActHoyolabReferer() : apiEndpoints.WebStaticReferer();
@@ -227,8 +228,11 @@ public sealed partial class CalculateClient
                 .SetHeader("Origin", origin)
                 .PostJson(filter);
 
+            using CancellationTokenSource pageTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            pageTimeoutCts.CancelAfter(pageTimeout);
+
             Response<ListWrapper<Avatar>>? resp = await builder
-                .SendAsync<Response<ListWrapper<Avatar>>>(httpClient, token)
+                .SendAsync<Response<ListWrapper<Avatar>>>(httpClient, logException: false, pageTimeoutCts.Token)
                 .ConfigureAwait(false);
 
             if (resp is not { ReturnCode: 0, Data.List: { Length: > 0 } pageItems })
@@ -259,6 +263,7 @@ public sealed partial class CalculateClient
     {
         const int PageSize = 200;
         const int MaxPages = 20;
+        TimeSpan pageTimeout = TimeSpan.FromSeconds(20);
 
         IApiEndpoints apiEndpoints = apiEndpointsFactory.Create(isOversea);
         string referer = isOversea ? apiEndpoints.ActHoyolabReferer() : apiEndpoints.WebStaticReferer();
@@ -282,8 +287,11 @@ public sealed partial class CalculateClient
                 .SetHeader("Origin", origin)
                 .PostJson(filter);
 
+            using CancellationTokenSource pageTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            pageTimeoutCts.CancelAfter(pageTimeout);
+
             Response<ListWrapper<Weapon>>? resp = await builder
-                .SendAsync<Response<ListWrapper<Weapon>>>(httpClient, token)
+                .SendAsync<Response<ListWrapper<Weapon>>>(httpClient, logException: false, pageTimeoutCts.Token)
                 .ConfigureAwait(false);
 
             if (resp is not { ReturnCode: 0, Data.List: { Length: > 0 } pageItems })

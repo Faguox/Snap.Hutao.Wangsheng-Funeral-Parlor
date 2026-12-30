@@ -65,6 +65,20 @@ public static class OfficialWishIconValidator
             || path.EndsWith(".webp", StringComparison.OrdinalIgnoreCase);
     }
 
+    public static bool IsBlockedUpstreamStaticHost(Uri? uri)
+    {
+        if (uri is null || !uri.IsAbsoluteUri)
+        {
+            return false;
+        }
+
+        string host = uri.Host;
+        return host.Equals("snaphutaorp.org", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".snaphutaorp.org", StringComparison.OrdinalIgnoreCase)
+            || host.Equals("hutaorp.org", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".hutaorp.org", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static bool IsValidIconPayload(ReadOnlySpan<byte> bytes)
     {
         if (bytes.Length < MinImageBytes || bytes.Length > MaxImageBytes)

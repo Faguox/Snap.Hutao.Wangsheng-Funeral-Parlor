@@ -212,6 +212,12 @@ public sealed partial class CachedImage : Microsoft.UI.Xaml.Controls.Control
         await taskContext.SwitchToMainThreadAsync();
         if (IsCurrent(request))
         {
+            if (ReferenceEquals(sourceRequest, request))
+            {
+                sourceRequest = null;
+                request.Dispose();
+            }
+
             ClearImage();
         }
     }

@@ -2,6 +2,7 @@
 // Licensed under the MIT license.
 
 using Snap.Hutao.Remastered.Core.Caching;
+using Snap.Hutao.Remastered.Core.Diagnostics;
 using Snap.Hutao.Remastered.Service.Metadata;
 using Snap.Hutao.Remastered.Web.Endpoint.Hutao;
 using Snap.Hutao.Remastered.Web.Hoyolab.Takumi.Event.Calculate;
@@ -18,18 +19,21 @@ namespace Snap.Hutao.Remastered.Service.GachaLog;
 
 public interface IOfficialWishIconSyncService
 {
+    event Action? IconsUpdated;
+
     ValueTask<int> EnsureIconsCachedAsync(CancellationToken token = default);
 }
 
 /// <summary>
 /// Automatically populates local ImageCache entries for wish character &amp; weapon icons
 /// directly from official MiHoYo/HoYoLAB public calculator APIs (no login/cookie required,
-/// no third-party servers). Existing cached files are skipped; partial downloads resume cleanly.
+/// no third-party servers). Concurrent callers share a single in-flight sync task and receive
+/// the real downloaded count; UI listeners are notified as soon as avatars and weapons complete.
 /// </summary>
 [Service(ServiceLifetime.Singleton, typeof(IOfficialWishIconSyncService))]
-public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncService, IDisposable
+public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncService
 {
-    private const int MaxConcurrentDownloads = 4;
+    private const int MaxConcurrentDownloads = 8;
     private static readonly TimeSpan PerImageTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan FailureBackoff = TimeSpan.FromMinutes(10);
 
@@ -39,20 +43,51 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
     private readonly IHttpClientFactory httpClientFactory;
     private readonly ILogger<OfficialWishIconSyncService> logger;
 
-    private readonly SemaphoreSlim syncGate = new(1, 1);
+    private readonly Lock syncLock = new();
+    private Task<int>? activeSyncTask;
     private DateTimeOffset lastListFailureUtc = DateTimeOffset.MinValue;
 
     [GeneratedConstructor]
     public partial OfficialWishIconSyncService(IServiceProvider serviceProvider);
 
-    public void Dispose()
+    public event Action? IconsUpdated;
+
+    public ValueTask<int> EnsureIconsCachedAsync(CancellationToken token = default)
     {
-        syncGate.Dispose();
+        Task<int> sharedTask;
+        lock (syncLock)
+        {
+            if (activeSyncTask is { IsCompleted: false } inFlight)
+            {
+                sharedTask = inFlight;
+            }
+            else
+            {
+                sharedTask = RunAndClearAsync(XamlApplicationLifetime.ShutdownToken);
+                activeSyncTask = sharedTask;
+            }
+        }
+
+        return new(token.CanBeCanceled ? sharedTask.WaitAsync(token) : sharedTask);
     }
 
-    public async ValueTask<int> EnsureIconsCachedAsync(CancellationToken token = default)
+    private async Task<int> RunAndClearAsync(CancellationToken token)
     {
-        await syncGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            return await RunSyncCoreAsync(token).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (syncLock)
+            {
+                activeSyncTask = null;
+            }
+        }
+    }
+
+    private async Task<int> RunSyncCoreAsync(CancellationToken token)
+    {
         try
         {
             if (!metadataService.IsInitialized)
@@ -60,6 +95,7 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
                 bool ok = await metadataService.InitializeOfflineAsync(token).ConfigureAwait(false);
                 if (!ok)
                 {
+                    StartupDiagnostics.Write("OfficialWishIconSync: offline metadata unavailable; skipped");
                     return 0;
                 }
             }
@@ -84,8 +120,11 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
                 "Official wish icon sync starting: {MissingAvatars} missing avatars, {MissingWeapons} missing weapons",
                 missingAvatars.Count,
                 missingWeapons.Count);
+            StartupDiagnostics.Write($"OfficialWishIconSync: missing avatars={missingAvatars.Count}, weapons={missingWeapons.Count}");
 
-            List<(IconCacheTarget Target, Uri OfficialUrl)> downloadQueue = [];
+            List<(IconCacheTarget Target, Uri OfficialUrl)> avatarQueue = [];
+            List<(IconCacheTarget Target, Uri OfficialUrl)> weaponQueue = [];
+
             using (IServiceScope scope = serviceProvider.CreateScope())
             {
                 CalculateClient calculateClient = scope.ServiceProvider.GetRequiredService<CalculateClient>();
@@ -98,7 +137,7 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
                         if (missingAvatars.Remove(entry.Id, out IconCacheTarget target)
                             && OfficialWishIconValidator.IsAllowedOfficialIconUrl(entry.Icon))
                         {
-                            downloadQueue.Add((target, entry.Icon));
+                            avatarQueue.Add((target, entry.Icon));
                         }
                     }
                 }
@@ -111,56 +150,63 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
                         if (missingWeapons.Remove(entry.Id, out IconCacheTarget target)
                             && OfficialWishIconValidator.IsAllowedOfficialIconUrl(entry.Icon))
                         {
-                            downloadQueue.Add((target, entry.Icon));
+                            weaponQueue.Add((target, entry.Icon));
                         }
                     }
                 }
             }
 
-            if (downloadQueue.Count == 0)
+            if (avatarQueue.Count == 0 && weaponQueue.Count == 0)
             {
                 lastListFailureUtc = DateTimeOffset.UtcNow;
                 logger.LogWarning("Official wish icon sync received no matching official icon URLs; backing off for {Minutes}m", FailureBackoff.TotalMinutes);
+                StartupDiagnostics.Write("OfficialWishIconSync: official list returned 0 matching URLs; backing off");
                 return 0;
             }
-
-            int downloadedCount = 0;
-            int failedCount = 0;
 
             using HttpClient httpClient = httpClientFactory.CreateClient();
             httpClient.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://webstatic.mihoyo.com/");
 
-            ParallelOptions parallelOptions = new()
-            {
-                MaxDegreeOfParallelism = MaxConcurrentDownloads,
-                CancellationToken = token,
-            };
+            int totalSaved = 0;
+            int totalFailed = 0;
 
-            await Parallel.ForEachAsync(downloadQueue, parallelOptions, async (item, ct) =>
+            // Download avatars first and notify listeners immediately so character grids render quickly.
+            if (avatarQueue.Count > 0)
             {
-                bool saved = await TryDownloadAndStoreAsync(httpClient, item.Target, item.OfficialUrl, ct).ConfigureAwait(false);
-                if (saved)
+                (int avatarsSaved, int avatarsFailed) = await DownloadBatchAsync(httpClient, avatarQueue, token).ConfigureAwait(false);
+                totalSaved += avatarsSaved;
+                totalFailed += avatarsFailed;
+                if (avatarsSaved > 0)
                 {
-                    Interlocked.Increment(ref downloadedCount);
+                    NotifyIconsUpdated();
                 }
-                else
-                {
-                    Interlocked.Increment(ref failedCount);
-                }
-            }).ConfigureAwait(false);
+            }
 
-            if (downloadedCount == 0 && failedCount > 0)
+            if (weaponQueue.Count > 0)
+            {
+                (int weaponsSaved, int weaponsFailed) = await DownloadBatchAsync(httpClient, weaponQueue, token).ConfigureAwait(false);
+                totalSaved += weaponsSaved;
+                totalFailed += weaponsFailed;
+                if (weaponsSaved > 0)
+                {
+                    NotifyIconsUpdated();
+                }
+            }
+
+            if (totalSaved == 0 && totalFailed > 0)
             {
                 lastListFailureUtc = DateTimeOffset.UtcNow;
             }
 
             logger.LogInformation(
-                "Official wish icon sync completed: {Downloaded} saved, {Failed} failed (queued={Queued})",
-                downloadedCount,
-                failedCount,
-                downloadQueue.Count);
+                "Official wish icon sync completed: {Downloaded} saved, {Failed} failed (avatarsQueued={AvatarsQueued}, weaponsQueued={WeaponsQueued})",
+                totalSaved,
+                totalFailed,
+                avatarQueue.Count,
+                weaponQueue.Count);
+            StartupDiagnostics.Write($"OfficialWishIconSync: completed saved={totalSaved}, failed={totalFailed}, avatarsQueued={avatarQueue.Count}, weaponsQueued={weaponQueue.Count}");
 
-            return downloadedCount;
+            return totalSaved;
         }
         catch (OperationCanceledException)
         {
@@ -170,11 +216,47 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
         {
             lastListFailureUtc = DateTimeOffset.UtcNow;
             logger.LogWarning(ex, "Official wish icon sync encountered an error");
+            StartupDiagnostics.Write($"OfficialWishIconSync: error {ex.GetType().Name}: {ex.Message}");
             return 0;
         }
-        finally
+    }
+
+    private async ValueTask<(int Saved, int Failed)> DownloadBatchAsync(HttpClient httpClient, List<(IconCacheTarget Target, Uri OfficialUrl)> queue, CancellationToken token)
+    {
+        int saved = 0;
+        int failed = 0;
+
+        ParallelOptions parallelOptions = new()
         {
-            syncGate.Release();
+            MaxDegreeOfParallelism = MaxConcurrentDownloads,
+            CancellationToken = token,
+        };
+
+        await Parallel.ForEachAsync(queue, parallelOptions, async (item, ct) =>
+        {
+            bool ok = await TryDownloadAndStoreAsync(httpClient, item.Target, item.OfficialUrl, ct).ConfigureAwait(false);
+            if (ok)
+            {
+                Interlocked.Increment(ref saved);
+            }
+            else
+            {
+                Interlocked.Increment(ref failed);
+            }
+        }).ConfigureAwait(false);
+
+        return (saved, failed);
+    }
+
+    private void NotifyIconsUpdated()
+    {
+        try
+        {
+            IconsUpdated?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "IconsUpdated listener threw an exception");
         }
     }
 

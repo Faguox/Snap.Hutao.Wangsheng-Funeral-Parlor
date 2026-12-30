@@ -57,8 +57,9 @@ public sealed partial class NotifyIconController : IDisposable
         this.serviceProvider = serviceProvider;
         lazyMenu = new(() => new(serviceProvider));
 
-        // GUID keep same across application runs, so that the notify icon can be correctly identified by the system and keep its settings (e.g. whether to show text, whether to show notifications) after application updates.
-        Guid id = MemoryMarshal.AsRef<Guid>(MD5.HashData(Encoding.UTF8.GetBytes("Snap Hutao")).AsSpan());
+        // Derive a stable GUID from this app's own FamilyName so Windows Shell binds it to this
+        // installation path instead of colliding (0x80004005) with upstream Snap Hutao or prior test installs.
+        Guid id = MemoryMarshal.AsRef<Guid>(MD5.HashData(Encoding.UTF8.GetBytes(HutaoRuntime.FamilyName)).AsSpan());
         native = HutaoNative.Instance.MakeNotifyIcon(InstalledLocation.GetAbsolutePath("Assets/Logo.ico"), in id);
 
         xamlHostWindow = new(serviceProvider);
@@ -94,7 +95,7 @@ public sealed partial class NotifyIconController : IDisposable
 
     public unsafe void Create()
     {
-        native.Create(HutaoNativeNotifyIconCallback.Create(&OnNotifyIconCallback), handle, HutaoRuntime.GetDisplayNameForNotifyIcon() ?? "Snap Hutao Remastered");
+        native.Create(HutaoNativeNotifyIconCallback.Create(&OnNotifyIconCallback), handle, HutaoRuntime.GetDisplayNameForNotifyIcon() ?? "Snap.Hutao.Wangsheng Funeral Parlor");
         if (XamlApplicationLifetime.IsFirstRunAfterUpdate)
         {
             UpdateMsixNotifyIconRegistryEntries();
@@ -152,7 +153,7 @@ public sealed partial class NotifyIconController : IDisposable
             return;
         }
 
-        native.Recreate("Snap Hutao Remastered");
+        native.Recreate(HutaoRuntime.GetDisplayNameForNotifyIcon() ?? "Snap.Hutao.Wangsheng Funeral Parlor");
     }
 
     private void OnContextMenuRequested(RECT icon, POINT point)

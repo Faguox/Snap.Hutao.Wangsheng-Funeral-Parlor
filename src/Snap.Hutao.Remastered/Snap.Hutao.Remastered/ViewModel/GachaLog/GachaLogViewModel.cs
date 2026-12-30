@@ -45,6 +45,7 @@ public sealed partial class GachaLogViewModel : Abstraction.ViewModel
     private readonly ILogger<GachaLogViewModel> logger;
 
     private bool suppressCurrentItemChangedHandling;
+    private int isIconRefreshScheduled;
     private GachaLogServiceMetadataContext? metadataContext;
     private AppOptions? appOptions;
 
@@ -104,6 +105,8 @@ public sealed partial class GachaLogViewModel : Abstraction.ViewModel
 
         AppOptions.IsEmptyOverviewVisible.PropertyChanged -= OnIsEmptyOverviewVisibleChanged;
         AppOptions.IsEmptyOverviewVisible.PropertyChanged += OnIsEmptyOverviewVisibleChanged;
+        officialWishIconSyncService.IconsUpdated -= OnOfficialWishIconsUpdated;
+        officialWishIconSyncService.IconsUpdated += OnOfficialWishIconsUpdated;
 
         using CancellationTokenSource metadataTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         metadataTimeout.CancelAfter(TimeSpan.FromSeconds(45));
@@ -182,7 +185,7 @@ public sealed partial class GachaLogViewModel : Abstraction.ViewModel
 
             await UpdateStatisticsAsync(currentArchive).ConfigureAwait(false);
             logger.LogInformation("GachaLogPage loaded archive statistics in {ElapsedMs:F0} ms", Stopwatch.GetElapsedTime(loadStart).TotalMilliseconds);
-            EnsureWishIconsAndRefreshAsync(token).SafeForget();
+            officialWishIconSyncService.EnsureIconsCachedAsync(XamlApplicationLifetime.ShutdownToken).AsTask().SafeForget();
             return IsInitialized;
         }
         catch (OperationCanceledException) when (metadataTimeout.IsCancellationRequested && !token.IsCancellationRequested)
@@ -213,6 +216,8 @@ public sealed partial class GachaLogViewModel : Abstraction.ViewModel
 
     protected override void UninitializeOverride()
     {
+        officialWishIconSyncService.IconsUpdated -= OnOfficialWishIconsUpdated;
+
         if (appOptions is not null)
         {
             appOptions.IsEmptyOverviewVisible.PropertyChanged -= OnIsEmptyOverviewVisibleChanged;
@@ -380,6 +385,7 @@ public sealed partial class GachaLogViewModel : Abstraction.ViewModel
                     {
                         suppressCurrentItemChangedHandling = false;
                         await UpdateStatisticsAsync(Archives?.CurrentItem).ConfigureAwait(false);
+                        officialWishIconSyncService.EnsureIconsCachedAsync(XamlApplicationLifetime.ShutdownToken).AsTask().SafeForget();
                     }
                 }
                 catch (HutaoException ex)
@@ -519,22 +525,34 @@ public sealed partial class GachaLogViewModel : Abstraction.ViewModel
         }
     }
 
-    private async Task EnsureWishIconsAndRefreshAsync(CancellationToken token)
+    private void OnOfficialWishIconsUpdated()
     {
-        int downloaded = await officialWishIconSyncService
-            .EnsureIconsCachedAsync(XamlApplicationLifetime.ShutdownToken)
-            .ConfigureAwait(false);
-        if (downloaded <= 0 || token.IsCancellationRequested)
+        if (Interlocked.Exchange(ref isIconRefreshScheduled, 1) != 0)
         {
             return;
         }
 
-        await taskContext.SwitchToMainThreadAsync();
-        if (token.IsCancellationRequested || Archives?.CurrentItem is not { } currentArchive)
-        {
-            return;
-        }
+        RefreshStatisticsAfterIconsUpdatedAsync().SafeForget();
+    }
 
-        await UpdateStatisticsAsync(currentArchive).ConfigureAwait(false);
+    private async Task RefreshStatisticsAfterIconsUpdatedAsync()
+    {
+        try
+        {
+            await taskContext.SwitchToMainThreadAsync();
+            if (CancellationToken.IsCancellationRequested || XamlApplicationLifetime.Exiting)
+            {
+                return;
+            }
+
+            if (Archives?.CurrentItem is { } currentArchive && metadataContext is not null)
+            {
+                await UpdateStatisticsAsync(currentArchive).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref isIconRefreshScheduled, 0);
+        }
     }
 }
