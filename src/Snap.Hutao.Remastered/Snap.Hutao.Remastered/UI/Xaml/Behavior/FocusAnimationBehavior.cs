@@ -1,0 +1,29 @@
+// Copyright (c) DGP Studio. All rights reserved.
+// Licensed under the MIT license.
+
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Animation;
+using WinRT;
+
+namespace Snap.Hutao.Remastered.UI.Xaml.Behavior;
+
+[DependencyProperty<object>("Watch", PropertyChangedCallbackName = nameof(OnWatchChanged))]
+public sealed partial class FocusAnimationBehavior : global::Microsoft.Xaml.Interactivity.Behavior<Border>
+{
+    private static void OnWatchChanged(DependencyObject sender, DependencyPropertyChangedEventArgs _)
+    {
+        FocusAnimationBehavior behavior = sender.As<FocusAnimationBehavior>();
+        if (behavior.AssociatedObject is not { } control)
+        {
+            return;
+        }
+
+        if (behavior.Storyboard is { } storyboard)
+        {
+            storyboard.Stop();
+            Storyboard.SetTarget(behavior.Storyboard, control);
+            storyboard.Begin();
+        }
+    }
+}

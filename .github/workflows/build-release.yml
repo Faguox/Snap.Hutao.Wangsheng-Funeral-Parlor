@@ -1,0 +1,153 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: 'Optional installer version override (e.g. 1.0.0)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  windows-build:
+    name: Test & Build Windows x64 Installer
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
+
+      - name: Restore Cake tools
+        run: dotnet tool restore
+
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          dotnet test src/Snap.Hutao.Remastered/Snap.Hutao.Remastered.Test/Snap.Hutao.Remastered.Test.csproj -c Release -- RunConfiguration.TreatNoTestsAsError=true
+          if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed.' }
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $ref = "${{ github.ref }}"
+          $override = "${{ inputs.app_version }}"
+          if ($ref.StartsWith("refs/tags/v")) {
+            $appVersion = $ref.Substring("refs/tags/v".Length)
+          } elseif (-not [string]::IsNullOrWhiteSpace($override)) {
+            $appVersion = $override.Trim().TrimStart('v')
+          } else {
+            $appVersion = "1.0.0-ci.${{ github.run_number }}"
+          }
+          "app_version=$appVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Resolved AppVersion: $appVersion"
+
+      - name: Build self-contained Windows installer
+        shell: pwsh
+        run: |
+          dotnet cake build-installer.cake --target=Build --configuration=Release --publishAot=false --publishReadyToRun=false --appVersion="${{ steps.version.outputs.app_version }}"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed.' }
+
+      - name: Verify installer output and generate SHA-256 checksum
+        id: package
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem publish -Filter 'Snap.Hutao.Wangsheng-Funeral-Parlor-*-Setup.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'Installer executable was not produced.' }
+          if ($installer.Length -lt 1MB) { throw 'Installer output is unexpectedly small.' }
+
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $checksumFile = Join-Path $installer.DirectoryName 'SHA256SUMS.txt'
+          [System.IO.File]::WriteAllText($checksumFile, "$hash  $($installer.Name)`n", (New-Object System.Text.UTF8Encoding($false)))
+
+          $signature = Get-AuthenticodeSignature $installer.FullName
+          "Installer: $($installer.FullName)"
+          "Size: $([math]::Round($installer.Length / 1MB, 2)) MiB"
+          "SHA-256: $hash"
+          "Signature: $($signature.Status)"
+
+          "installer_path=$($installer.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "installer_name=$($installer.Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "installer_sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "checksum_path=$checksumFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Snap.Hutao.Wangsheng-Funeral-Parlor-Windows-x64
+          path: |
+            publish/Snap.Hutao.Wangsheng-Funeral-Parlor-*-Setup.exe
+            publish/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $installerPath = "${{ steps.package.outputs.installer_path }}"
+          $installerName = "${{ steps.package.outputs.installer_name }}"
+          $installerSha256 = "${{ steps.package.outputs.installer_sha256 }}"
+          $checksumPath = "${{ steps.package.outputs.checksum_path }}"
+
+          $notes = @"
+          ## Snap.Hutao.Wangsheng Funeral Parlor $tag
+
+          基于 ``Snap.Hutao.Remastered`` 精简重构的 Windows 本地优先轻量《原神》工具箱，去除全部第三方云服务与重型模块，仅直连米哈游 / 米游社官方接口。
+
+          ### 下载与校验
+
+          - 安装包：``$installerName``（Windows 10/11 x64，内置独立运行环境，无需预装 .NET 桌面运行时）
+          - SHA-256：``$installerSha256``
+
+          > 说明：本安装包暂未配置商业代码签名证书。如 Windows SmartScreen 弹出提示，请先对照上方 SHA-256 或 ``SHA256SUMS.txt`` 校验文件完整性后再选择「仍要运行」。
+
+          ### 核心特性
+
+          - **首页与窗口体验**：Win 键样式开始菜单主壳，启动自动居中于当前活动屏幕，快速查看游戏启动、祈愿摘要、当前米游社账号与每日签到状态。
+          - **启动游戏与米游社签到**：路径定位、多账号/服务器方案切换、启动参数配置、游戏运行时一键结束进程、米游社扫码登录、启动后台自动校验账号与真实生效的每日签到。
+          - **祈愿记录与官方图标**：内置 C# 原生 GWE 网页缓存抓取内核 + 内嵌离线静态元数据，后台自动从米哈游 / HoYoLAB 官方公开接口缓存缺失的角色/武器图标，支持本地 SQLite 多 UID 归档、UIGF 导入导出与 Excel (``.xlsx``) 导出。
+          - **完全独立隔离**：数据与缓存默认存放于 ``%LOCALAPPDATA%\SnapHutao.WangshengFuneralParlor``，与原版 Snap Hutao 互不干扰。
+
+          完整变更见 [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/$tag/CHANGELOG.md)。
+          "@
+
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          [System.IO.File]::WriteAllText($notesFile, $notes, (New-Object System.Text.UTF8Encoding($false)))
+
+          gh release view $tag --json tagName >$null 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $installerPath $checksumPath --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to upload release assets.' }
+            gh release edit $tag --title "Snap.Hutao.Wangsheng Funeral Parlor $tag" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to update release notes.' }
+          } else {
+            gh release create $tag $installerPath $checksumPath --title "Snap.Hutao.Wangsheng Funeral Parlor $tag" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to create GitHub Release.' }
+          }

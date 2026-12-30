@@ -1,0 +1,392 @@
+// Copyright (c) DGP Studio. All rights reserved.
+// Licensed under the MIT license.
+// Copyright (c) Millennium-Science-Technology-R-D-Inst. All rights reserved.
+// Licensed under the MIT license.
+
+using Snap.Hutao.Remastered.Core.ExceptionService;
+using Snap.Hutao.Remastered.Factory.ContentDialog;
+using Snap.Hutao.Remastered.Service.Game;
+using Snap.Hutao.Remastered.Service.Game.AdvancedStart;
+using Snap.Hutao.Remastered.Service.Game.AdvancedStart.Model;
+using Snap.Hutao.Remastered.Service.Game.Configuration;
+using Snap.Hutao.Remastered.Service.Game.FileSystem;
+using Snap.Hutao.Remastered.Service.Game.Launching;
+using Snap.Hutao.Remastered.Service.Game.Launching.Context;
+using Snap.Hutao.Remastered.Service.Game.Launching.Invoker;
+using Snap.Hutao.Remastered.Service.Game.Scheme;
+using Snap.Hutao.Remastered.Service.Navigation;
+using Snap.Hutao.Remastered.Service.Notification;
+using Snap.Hutao.Remastered.Service.User;
+using Snap.Hutao.Remastered.UI.Xaml.View.Dialog;
+using Snap.Hutao.Remastered.UI.Xaml.View.Page;
+using Snap.Hutao.Remastered.ViewModel.User;
+
+namespace Snap.Hutao.Remastered.ViewModel.Game;
+
+[Service(ServiceLifetime.Singleton)]
+public sealed partial class LaunchGameShared
+{
+    private readonly IContentDialogFactory contentDialogFactory;
+    private readonly INavigationService navigationService;
+    private readonly IServiceProvider serviceProvider;
+    private readonly LaunchOptions launchOptions;
+    private readonly ITaskContext taskContext;
+    private readonly IGameService gameService;
+    private readonly IMessenger messenger;
+    private readonly IAdvancedStartProgramLauncher advancedStartProgramLauncher;
+
+    private bool resuming;
+    private int isLaunchingGameProcess;
+    private int isKillingGameProcess;
+
+    [GeneratedConstructor]
+    public partial LaunchGameShared(IServiceProvider serviceProvoder);
+
+    public LaunchScheme? GetCurrentLaunchSchemeFromConfigurationFile(bool showInfo = true)
+    {
+        ChannelOptions options = gameService.GetChannelOptions();
+
+        if (options.ErrorKind is ChannelOptionsErrorKind.None)
+        {
+            try
+            {
+                return KnownLaunchSchemes.Values.Single(scheme => scheme.Equals(options));
+            }
+            catch (InvalidOperationException)
+            {
+                // 后台收集
+                HutaoException.Throw($"不支持的 ChannelOptions: {options}");
+            }
+        }
+
+        if (!showInfo)
+        {
+            return default;
+        }
+
+        InfoBarMessage? message = options.ErrorKind switch
+        {
+            ChannelOptionsErrorKind.ConfigurationFileNotFound => InfoBarMessage.Warning(
+                SH.FormatViewModelLaunchGameConfigurationFailed(options.ErrorKind),
+                SH.FormatViewModelLaunchGameConfigurationFileNotFound(options.FilePath),
+                SH.ViewModelLaunchGameFixConfigurationFileButtonText,
+                HandleConfigurationFileNotFoundCommand),
+            ChannelOptionsErrorKind.ConfigurationFileReadFailed or ChannelOptionsErrorKind.SharingViolation => InfoBarMessage.Warning(SH.ViewModelGameInstallationInvalid),
+            ChannelOptionsErrorKind.GamePathNullOrEmpty => InfoBarMessage.Warning(
+                SH.FormatViewModelLaunchGameConfigurationFailed(options.ErrorKind),
+                SH.ViewModelLaunchGameGamePathNullOrEmpty,
+                SH.ViewModelLaunchGameSetGamePathButtonText,
+                HandleGamePathNullOrEmptyCommand),
+            ChannelOptionsErrorKind.DeviceNotFound => InfoBarMessage.Warning(
+                SH.FormatViewModelLaunchGameConfigurationFailed(options.ErrorKind),
+                SH.ViewModelLaunchGameDeviceNotFound),
+            ChannelOptionsErrorKind.GameContentCorrupted => InfoBarMessage.Warning(
+                SH.FormatViewModelLaunchGameConfigurationFailed(options.ErrorKind),
+                SH.FormatViewModelLaunchGameContentCorrupted(options.FilePath)),
+            ChannelOptionsErrorKind.GamePathLocked => InfoBarMessage.Error(
+                SH.ViewModelGameConfigurationCreateFailedGamePathLocked,
+                options.FilePath ?? string.Empty),
+            _ => default,
+        };
+
+        if (message is not null)
+        {
+            messenger.Send(message);
+        }
+
+        return default;
+    }
+
+    public async ValueTask TryKillGameProcessAsync()
+    {
+        if (!LaunchOptions.CanKillGameProcess.Value)
+        {
+            return;
+        }
+
+        await GameLifeCycle.TryKillGameProcessAsync(taskContext, allowElevationFallback: true).ConfigureAwait(false);
+    }
+
+    public void LaunchOrKillGameProcess(
+        IViewModelSupportLaunchExecution viewModel,
+        Func<ValueTask<UserAndUid?>>? userAndUidProvider = null,
+        Func<ValueTask>? afterLaunchAsync = null)
+    {
+        // Keep the unified button enabled while the game process runs: awaiting launch
+        // inside an AsyncRelayCommand would hold CanExecute() == false until the game exits,
+        // graying out the "结束游戏" button for the entire session.
+        if (LaunchOptions.IsGameRunning.Value)
+        {
+            if (!LaunchOptions.CanKillGameProcess.Value)
+            {
+                messenger.Send(InfoBarMessage.Warning("当前权限不足，无法结束游戏进程。请以管理员身份运行工具箱后重试。"));
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref isKillingGameProcess, 1, 0) is not 0)
+            {
+                return;
+            }
+
+            KillGameProcessFromUnifiedButtonAsync().SafeForget();
+            return;
+        }
+
+        if (AbstractLaunchExecutionInvoker.Invoking() || Interlocked.CompareExchange(ref isLaunchingGameProcess, 1, 0) is not 0)
+        {
+            return;
+        }
+
+        LaunchFromUnifiedButtonAsync(viewModel, userAndUidProvider, afterLaunchAsync).SafeForget();
+    }
+
+    private async Task LaunchFromUnifiedButtonAsync(
+        IViewModelSupportLaunchExecution viewModel,
+        Func<ValueTask<UserAndUid?>>? userAndUidProvider,
+        Func<ValueTask>? afterLaunchAsync)
+    {
+        try
+        {
+            if (launchOptions.AdvancedStartDelayedOnGameLaunch.Value)
+            {
+                LaunchAdvancedDelayedAsync().SafeForget();
+            }
+
+            UserAndUid? userAndUid = userAndUidProvider is not null
+                ? await userAndUidProvider().ConfigureAwait(false)
+                : launchOptions.UsingHoyolabAccount.Value
+                    ? await serviceProvider.GetRequiredService<IUserService>().GetCurrentUserAndUidAsync().ConfigureAwait(false)
+                    : null;
+
+            await DefaultLaunchExecutionAsync(viewModel, userAndUid).ConfigureAwait(false);
+
+            if (afterLaunchAsync is not null)
+            {
+                await afterLaunchAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref isLaunchingGameProcess, 0);
+        }
+    }
+
+    private async Task KillGameProcessFromUnifiedButtonAsync()
+    {
+        try
+        {
+            await TryKillGameProcessAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref isKillingGameProcess, 0);
+        }
+    }
+
+    public async ValueTask DefaultLaunchExecutionAsync(IViewModelSupportLaunchExecution viewModel, UserAndUid? userAndUid)
+    {
+        // The game process can exist longer than the view model
+        using (IServiceScope scope = serviceProvider.CreateScope())
+        {
+            DefaultLaunchExecutionInvoker invoker = new();
+            try
+            {
+                LaunchExecutionInvocationContext context = new()
+                {
+                    ViewModel = viewModel,
+                    ServiceProvider = scope.ServiceProvider,
+                    LaunchOptions = scope.ServiceProvider.GetRequiredService<LaunchOptions>(),
+                    Identity = GameIdentity.Create(userAndUid, viewModel.GameAccount),
+                };
+
+                await invoker.InvokeAsync(context).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                scope.ServiceProvider.GetRequiredService<IMessenger>().Send(InfoBarMessage.Error(ex));
+            }
+        }
+    }
+
+    public async ValueTask ResumeLaunchExecutionAsync(IViewModelSupportLaunchExecution viewModel)
+    {
+        if (Interlocked.Exchange(ref resuming, true))
+        {
+            return;
+        }
+
+        try
+        {
+            if (!await GameLifeCycle.IsGameRunningAsync(taskContext).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            if (AbstractLaunchExecutionInvoker.Invoking())
+            {
+                return;
+            }
+
+            if (GetCurrentLaunchSchemeFromConfigurationFile(false) is null)
+            {
+                return;
+            }
+
+            using (IServiceScope scope = serviceProvider.CreateScope())
+            {
+                try
+                {
+                    LaunchExecutionInvocationContext context = new()
+                    {
+                        ViewModel = viewModel,
+                        ServiceProvider = scope.ServiceProvider,
+                        LaunchOptions = launchOptions,
+                        Identity = GameIdentity.Create(),
+                    };
+
+                    await new ResumeLaunchExecutionInvoker().InvokeAsync(context).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    messenger.Send(InfoBarMessage.Error(ex));
+                }
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref resuming, false);
+        }
+    }
+
+    public async ValueTask ConvertLaunchExecutionAsync(IViewModelSupportLaunchExecution viewModel)
+    {
+        ConvertOnlyLaunchExecutionInvoker invoker = new();
+        try
+        {
+            using (IServiceScope scope = serviceProvider.CreateScope())
+            {
+                LaunchExecutionInvocationContext context = new()
+                {
+                    ViewModel = viewModel,
+                    ServiceProvider = scope.ServiceProvider,
+                    LaunchOptions = launchOptions,
+                    Identity = GameIdentity.Create(),
+                };
+
+                await invoker.InvokeAsync(context).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            messenger.Send(InfoBarMessage.Error(ex));
+        }
+    }
+    public async Task LaunchAdvancedDelayedAsync(CancellationToken token = default)
+    {
+        // Load delayed program entries from store (no UI dependencies)
+        List<AdvancedStartDelayedProgramEntry> snapshot;
+        using (IServiceScope scope = serviceProvider.CreateScope())
+        {
+            AdvancedStartDelayedProgramStore store = scope.ServiceProvider.GetRequiredService<AdvancedStartDelayedProgramStore>();
+            snapshot = store.Load().ToList();
+        }
+
+        List<Task> tasks = new(snapshot.Count);
+        foreach (AdvancedStartDelayedProgramEntry entry in snapshot)
+        {
+            tasks.Add(Task.Run(async () =>
+            {
+                token.ThrowIfCancellationRequested();
+
+                int delaySeconds = Math.Max(0, entry.DelaySeconds);
+                if (delaySeconds > 0)
+                {
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(delaySeconds), token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                }
+
+                if (!advancedStartProgramLauncher.IsAvailable(entry.Path))
+                {
+                    messenger.Send(InfoBarMessage.Error(SH.ViewModelLaunchGameAdvancedStartProgramNotExists, entry.Path));
+                    return;
+                }
+
+                try
+                {
+                    advancedStartProgramLauncher.Launch(entry.Path);
+                }
+                catch (Exception ex)
+                {
+                    messenger.Send(InfoBarMessage.Error(ex));
+                }
+            }, token));
+        }
+
+        try
+        {
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Swallow cancellation; caller expects cancellation to stop launching.
+        }
+    }
+
+    [Command("HandleConfigurationFileNotFoundCommand")]
+    private async Task HandleConfigurationFileNotFoundAsync()
+    {
+
+        const string LockTrace = $"{nameof(LaunchGameShared)}.{nameof(HandleConfigurationFileNotFoundAsync)}";
+        GameFileSystemErrorKind errorKind = launchOptions.TryGetGameFileSystem(LockTrace, out IGameFileSystem? gameFileSystem);
+        switch (errorKind)
+        {
+            case GameFileSystemErrorKind.GamePathLocked:
+                messenger.Send(InfoBarMessage.Warning(SH.ViewModelGameConfigurationCreateFailed, SH.ViewModelGameConfigurationCreateFailedGamePathLocked));
+                return;
+            case GameFileSystemErrorKind.GamePathNullOrEmpty:
+                messenger.Send(InfoBarMessage.Warning(SH.ViewModelGameConfigurationCreateFailed, SH.ViewModelGameConfigurationCreateFailedGamePathNullOrEmpty));
+                return;
+            default:
+                ArgumentNullException.ThrowIfNull(gameFileSystem);
+                break;
+        }
+
+        using (gameFileSystem)
+        {
+            using (IServiceScope scope = serviceProvider.CreateScope())
+            {
+                LaunchGameConfigurationFixDialog dialog = await contentDialogFactory
+                    .CreateInstanceAsync<LaunchGameConfigurationFixDialog>(scope.ServiceProvider)
+                    .ConfigureAwait(false);
+
+                bool isOversea = gameFileSystem.IsExecutableOversea;
+
+                await taskContext.SwitchToMainThreadAsync();
+
+                dialog.KnownSchemes = KnownLaunchSchemes.EnumerateNotCompatOnly(isOversea).ToList();
+                dialog.SelectedScheme = dialog.KnownSchemes.First();
+
+                if (await dialog.GetLaunchSchemeAsync().ConfigureAwait(false) is not (true, { } launchScheme))
+                {
+                    return;
+                }
+
+                _ = GameConfiguration.Patch(launchScheme, gameFileSystem.ScriptVersionFilePath, gameFileSystem.GameConfigurationFilePath)
+                    ? messenger.Send(InfoBarMessage.Success(SH.ViewModelLaunchGameFixConfigurationFileSucceed))
+                    : messenger.Send(InfoBarMessage.Error(SH.ViewModelLaunchGameFixConfigurationFileFailed));
+            }
+        }
+    }
+
+    [Command("HandleGamePathNullOrEmptyCommand")]
+    private void HandleGamePathNullOrEmpty()
+    {
+        navigationService.Navigate<LaunchGamePage>(NavigationExtraData.Default, true);
+    }
+}

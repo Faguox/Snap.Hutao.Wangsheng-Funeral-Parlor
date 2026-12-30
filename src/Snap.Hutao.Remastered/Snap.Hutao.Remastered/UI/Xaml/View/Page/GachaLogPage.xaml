@@ -1,0 +1,498 @@
+<shuxc:ScopedPage
+    x:Class="Snap.Hutao.Remastered.UI.Xaml.View.Page.GachaLogPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:shux="using:Snap.Hutao.Remastered.UI.Xaml"
+    xmlns:cw="using:CommunityToolkit.WinUI"
+    xmlns:cwc="using:CommunityToolkit.WinUI.Controls"
+    xmlns:cwconv="using:CommunityToolkit.WinUI.Converters"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:essential="using:WinUI3Package"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:mxi="using:Microsoft.Xaml.Interactivity"
+    xmlns:shuxb="using:Snap.Hutao.Remastered.UI.Xaml.Behavior"
+    xmlns:shuxba="using:Snap.Hutao.Remastered.UI.Xaml.Behavior.Action"
+    xmlns:shuxc="using:Snap.Hutao.Remastered.UI.Xaml.Control"
+    xmlns:shuxcc="using:Snap.Hutao.Remastered.UI.Xaml.Control.Card"
+    xmlns:shuxci="using:Snap.Hutao.Remastered.UI.Xaml.Control.Image"
+    xmlns:shuxcp="using:Snap.Hutao.Remastered.UI.Xaml.Control.Panel"
+    xmlns:shuxm="using:Snap.Hutao.Remastered.UI.Xaml.Markup"
+    xmlns:shuxvs="using:Snap.Hutao.Remastered.UI.Xaml.View.Specialized"
+    xmlns:shvg="using:Snap.Hutao.Remastered.ViewModel.GachaLog"
+
+    x:Name="RootPage"
+    d:DataContext="{d:DesignInstance shvg:GachaLogViewModel}"
+    Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
+    mc:Ignorable="d">
+
+    <mxi:Interaction.Behaviors>
+        <shuxb:InvokeCommandOnLoadedBehavior Command="{x:Bind DataContext.LoadCommand, Mode=OneWay}"/>
+    </mxi:Interaction.Behaviors>
+
+    <Page.Resources>
+        <cwconv:BoolNegationConverter x:Key="BoolNegationConverter"/>
+        <cwconv:BoolToVisibilityConverter x:Key="BoolToVisibilityConverter"/>
+        <cwconv:BoolToObjectConverter
+            x:Key="BoolNegationToVisibilityConverter"
+            FalseValue="Visible"
+            TrueValue="Collapsed"/>
+        <cwconv:DoubleToObjectConverter
+            x:Key="DoubleToOpacityConverter"
+            FalseValue="0.4"
+            GreaterThan="0"
+            TrueValue="1.0"/>
+
+        
+
+        <!--
+            The template root must stay a framework type. A DataTemplate whose root is an
+            app control makes the generated x:Bind connector cast that root with
+            WinRT.CastExtensions.As, which throws E_NOINTERFACE (0x80004002) in Native AOT.
+            See the same workaround in SignInCard's award template.
+        -->
+        <DataTemplate x:Key="HistoryWishItemTemplate" x:DataType="shvg:StatisticsItem">
+            <Grid>
+                <shuxcc:VerticalCard>
+                    <shuxcc:VerticalCard.Top>
+                        <shuxc:ItemIcon
+                            Width="40"
+                            Height="40"
+                            Icon="{x:Bind Icon, Mode=OneWay}"
+                            Quality="{x:Bind Quality, Mode=OneWay}"/>
+                    </shuxcc:VerticalCard.Top>
+                    <shuxcc:VerticalCard.Bottom>
+                        <TextBlock
+                            HorizontalTextAlignment="Center"
+                            Style="{StaticResource CaptionTextBlockStyle}"
+                            Text="{x:Bind Count, Mode=OneWay}"
+                            TextTrimming="None"
+                            TextWrapping="NoWrap"/>
+                    </shuxcc:VerticalCard.Bottom>
+                </shuxcc:VerticalCard>
+            </Grid>
+        </DataTemplate>
+
+        <DataTemplate x:Key="HistoryWishListTemplate" x:DataType="shvg:HistoryWish">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="auto"/>
+                    <RowDefinition/>
+                    <RowDefinition/>
+                </Grid.RowDefinitions>
+
+                <StackPanel
+                    Margin="0,8,0,0"
+                    Orientation="Horizontal"
+                    Spacing="4">
+                    <TextBlock Style="{StaticResource BaseTextBlockStyle}" Text="{x:Bind Version, Mode=OneWay}"/>
+                    <TextBlock Style="{StaticResource BaseTextBlockStyle}" Text="{x:Bind Name, Mode=OneWay}"/>
+                </StackPanel>
+
+                <TextBlock
+                    Grid.Row="0"
+                    Margin="0,8,0,0"
+                    HorizontalAlignment="Right"
+                    Style="{StaticResource BaseTextBlockStyle}"
+                    Text="{x:Bind FormattedTotalCount, Mode=OneWay}"/>
+                <ItemsControl
+                    Grid.Row="1"
+                    MaxWidth="134"
+                    Margin="0,6,0,0"
+                    HorizontalAlignment="Left"
+                    ItemTemplate="{StaticResource HistoryWishItemTemplate}"
+                    ItemsPanel="{StaticResource WrapPanelSpacing4Template}"
+                    ItemsSource="{x:Bind shux:ItemsSourceHelper.Create(OrangeUpList, OrangeUpList.IsDefaultOrEmpty), Mode=OneWay}"/>
+                <ItemsControl
+                    Grid.Row="1"
+                    MaxWidth="272"
+                    Margin="0,6,0,0"
+                    HorizontalAlignment="Right"
+                    ItemTemplate="{StaticResource HistoryWishItemTemplate}"
+                    ItemsPanel="{StaticResource WrapPanelSpacing4Template}"
+                    ItemsSource="{x:Bind shux:ItemsSourceHelper.Create(PurpleUpList, PurpleUpList.IsDefaultOrEmpty), Mode=OneWay}"/>
+                <TextBlock
+                    Grid.Row="2"
+                    Margin="0,6,0,8"
+                    Opacity="0.6"
+                    Text="{x:Bind FormattedTimeSpan, Mode=OneWay}"/>
+            </Grid>
+        </DataTemplate>
+
+        <DataTemplate x:Key="HistoryWishGridTemplate" x:DataType="shvg:StatisticsItem">
+            <Grid>
+                <shuxc:ItemIcon
+                    Badge="{x:Bind Badge, Mode=OneWay}"
+                    Icon="{x:Bind Icon, Mode=OneWay}"
+                    Opacity="{x:Bind Count, Converter={StaticResource DoubleToOpacityConverter}, Mode=OneWay}"
+                    Quality="{x:Bind Quality, Mode=OneWay}"/>
+                <Border
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Top"
+                    Background="#80000000"
+                    CornerRadius="{ThemeResource ControlCornerRadiusTopRightAndBottomLeft}">
+                    <TextBlock
+                        Margin="6,0,6,2"
+                        Foreground="#FFFFFFFF"
+                        Text="{x:Bind Count, Mode=OneWay}"/>
+                </Border>
+            </Grid>
+        </DataTemplate>
+    </Page.Resources>
+
+    <Grid>
+        <shuxc:Loading
+            Margin="16"
+            CornerRadius="{ThemeResource ControlCornerRadius}"
+            IsLoading="{x:Bind DataContext.IsInitialized, Converter={StaticResource BoolNegationConverter}, Mode=OneWay}"
+            Style="{ThemeResource DefaultLoadingViewStyle}"/>
+        <shuxc:StandardView HideCondition="{x:Bind DataContext.IsInitialized, Converter={StaticResource BoolNegationConverter}, Mode=OneWay}" ShowCondition="{x:Bind DataContext.Statistics, Converter={StaticResource EmptyObjectToBoolConverter}, Mode=OneWay}">
+        <shuxc:StandardView.EmptyContent>
+            <Border
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                cw:Effects.Shadow="{ThemeResource CompatCardShadow}">
+                <Border
+                    MinWidth="480"
+                    Padding="16"
+                    Style="{ThemeResource AcrylicBorderCardStyle}">
+                    <StackPanel>
+                        <shuxci:CachedImage Height="120" Source="{StaticResource UI_EmotionIcon71}"/>
+                        <TextBlock
+                            Margin="0,16,0,0"
+                            HorizontalAlignment="Center"
+                            Style="{StaticResource SubtitleTextBlockStyle}"
+                            Text="{shuxm:ResourceString Name=ViewPageGachaLogHint}"/>
+                        <StackPanel Margin="0,24,0,0" Spacing="{StaticResource SettingsCardSpacing}">
+                            
+                            <cwc:SettingsCard
+                                ActionIconToolTip="{shuxm:ResourceString Name=ViewPageGachaLogRefreshAction}"
+                                Command="{x:Bind DataContext.RefreshByWebCacheCommand, Mode=OneWay}"
+                                Description="{shuxm:ResourceString Name=ViewPageGachaLogRefreshByWebCacheDescription}"
+                                Header="{shuxm:ResourceString Name=ViewPageGachaLogRefreshByWebCache}"
+                                HeaderIcon="{shuxm:FontIcon Glyph=&#xE81E;}"
+                                IsClickEnabled="True"/>
+                            
+                            <cwc:SettingsCard
+                                ActionIconToolTip="{shuxm:ResourceString Name=ViewPageGachaLogImportAction}"
+                                Command="{x:Bind DataContext.ImportExportCommand, Mode=OneWay}"
+                                Description="{shuxm:ResourceString Name=ViewPageGachaLogImportDescription}"
+                                Header="{shuxm:ResourceString Name=ViewPageGachaLogImportHeader}"
+                                HeaderIcon="{shuxm:FontIcon Glyph=&#xE8B5;}"
+                                IsClickEnabled="True"/>
+                            
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Border>
+        </shuxc:StandardView.EmptyContent>
+        <Pivot x:Name="Pivot" Style="{ThemeResource CardPivotStyle}">
+            
+            <Pivot.LeftHeader>
+                <shuxc:SizeRestrictedContentControl Margin="6,6,0,6">
+                    <ComboBox
+                        ItemTemplate="{StaticResource GachaArchiveUidTemplate}"
+                        ItemsSource="{x:Bind DataContext.Archives, Mode=OneWay}"
+                        SelectedItem="{x:Bind DataContext.Archives.CurrentItem, Mode=TwoWay}"
+                        Style="{ThemeResource CommandBarComboBoxStyle}"/>
+                </shuxc:SizeRestrictedContentControl>
+            </Pivot.LeftHeader>
+            <Pivot.RightHeader>
+                <CommandBar DefaultLabelPosition="Right">
+                    <CommandBar.Resources>
+                        <StaticResource x:Key="CommandBarBackgroundOpen" ResourceKey="ControlFillColorTransparentBrush"/>
+                        <!--  ReSharper disable once Xaml.RedundantResource  -->
+                        <Thickness x:Key="CommandBarBorderThicknessOpen">0</Thickness>
+                    </CommandBar.Resources>
+                    <AppBarButton Icon="{shuxm:FontIcon Glyph=&#xE72C;}" Label="{shuxm:ResourceString Name=ViewPageGachaLogRefresh}">
+                        <AppBarButton.Flyout>
+                            <MenuFlyout Placement="Bottom">
+                                
+                                <MenuFlyoutItem
+                                    Command="{x:Bind DataContext.RefreshByWebCacheCommand, Mode=OneWay}"
+                                    Icon="{shuxm:FontIcon Glyph=&#xE81E;}"
+                                    Text="{shuxm:ResourceString Name=ViewPageGachaLogRefreshByWebCache}"/>
+                                
+                                <ToggleMenuFlyoutItem
+                                    Icon="{shuxm:FontIcon Glyph=&#xE1CD;}"
+                                    IsChecked="{x:Bind DataContext.IsAggressiveRefresh, Mode=TwoWay}"
+                                    Text="{shuxm:ResourceString Name=ViewPageGachaLogAggressiveRefresh}"/>
+                            </MenuFlyout>
+                        </AppBarButton.Flyout>
+                    </AppBarButton>
+                    <AppBarSeparator/>
+                    <CommandBar.SecondaryCommands>
+                        
+                        <AppBarButton
+                            Command="{x:Bind DataContext.ImportExportCommand, Mode=OneWay}"
+                            Icon="{shuxm:FontIcon Glyph=&#xE8C9;}"
+                            Label="{shuxm:ResourceString Name=ViewPageGachaLogImportExportAction}"/>
+                        <AppBarButton
+                            Command="{x:Bind DataContext.ExportExcelCommand, Mode=OneWay}"
+                            Icon="{shuxm:FontIcon Glyph=&#xE792;}"
+                            Label="导出 Excel"/>
+                        <AppBarButton
+                            Command="{x:Bind DataContext.RemoveArchiveCommand, Mode=OneWay}"
+                            Icon="{shuxm:FontIcon Glyph=&#xE74D;}"
+                            Label="{shuxm:ResourceString Name=ViewPageGachaLogRemoveArchiveAction}"/>
+                    </CommandBar.SecondaryCommands>
+                </CommandBar>
+            </Pivot.RightHeader>
+            <PivotItem x:Name="PivotOverview" Header="{shuxm:ResourceString Name=ViewPageGachaLogPivotOverview}">
+                <ScrollViewer
+                    Margin="16,0"
+                    cw:ScrollViewerExtensions.HorizontalScrollBarMargin="0,0,-16,0"
+                    HorizontalScrollBarVisibility="Auto"
+                    HorizontalScrollMode="Enabled"
+                    VerticalScrollMode="Disabled">
+                    <shuxcp:HorizontalEqualPanel
+                        Margin="0,16"
+                        MinItemWidth="302"
+                        Spacing="16">
+                        <shuxvs:StatisticsCard DataContext="{x:Bind DataContext.Statistics.AvatarWish, Mode=OneWay}" Visibility="{x:Bind DataContext.IsAvatarWishCardVisible, Converter={StaticResource BoolToVisibilityConverter}, Mode=OneWay}"/>
+                        <shuxvs:StatisticsCard
+                            DataContext="{x:Bind DataContext.Statistics.WeaponWish, Mode=OneWay}"
+                            ShowCombinedModeToggle="False"
+                            Visibility="{x:Bind DataContext.IsWeaponWishCardVisible, Converter={StaticResource BoolToVisibilityConverter}, Mode=OneWay}"/>
+                        <shuxvs:StatisticsCard
+                            DataContext="{x:Bind DataContext.Statistics.StandardWish, Mode=OneWay}"
+                            ShowCombinedModeToggle="False"
+                            ShowUpPull="False"
+                            Visibility="{x:Bind DataContext.IsStandardWishCardVisible, Converter={StaticResource BoolToVisibilityConverter}, Mode=OneWay}"/>
+                        <shuxvs:StatisticsCard
+                            DataContext="{x:Bind DataContext.Statistics.ChronicledWish, Mode=OneWay}"
+                            ShowCombinedModeToggle="False"
+                            ShowUpPull="False"
+                            Visibility="{x:Bind DataContext.IsChronicledWishCardVisible, Converter={StaticResource BoolToVisibilityConverter}, Mode=OneWay}"/>
+                        <shuxvs:StatisticsCard
+                            DataContext="{x:Bind DataContext.Statistics.NoviceWish, Mode=OneWay}"
+                            ShowCombinedModeToggle="False"
+                            ShowUpPull="False"
+                            Visibility="{x:Bind DataContext.IsNoviceWishCardVisible, Converter={StaticResource BoolToVisibilityConverter}, Mode=OneWay}"/>
+                        
+                        
+                    </shuxcp:HorizontalEqualPanel>
+                </ScrollViewer>
+            </PivotItem>
+
+            <PivotItem x:Name="PivotHistory" Header="{shuxm:ResourceString Name=ViewPageGachaLogPivotHistory}">
+                <Border Margin="16" cw:Effects.Shadow="{ThemeResource CompatCardShadow}">
+                    <Border Style="{ThemeResource AcrylicBorderCardStyle}">
+                        <SplitView
+                            DisplayMode="Inline"
+                            IsPaneOpen="True"
+                            OpenPaneLength="439">
+                            <SplitView.Pane>
+                                <ListView
+                                    Padding="{ThemeResource ListViewInSplitPanePadding}"
+                                    ItemTemplate="{StaticResource HistoryWishListTemplate}"
+                                    ItemsSource="{x:Bind DataContext.Statistics.HistoryWishes, Mode=OneWay}"
+                                    SelectedItem="{x:Bind DataContext.Statistics.HistoryWishes.CurrentItem, Mode=TwoWay}"/>
+                            </SplitView.Pane>
+                            <SplitView.Content>
+                                <ScrollViewer>
+                                    <StackPanel>
+                                        <Border
+                                            Margin="16"
+                                            HorizontalAlignment="Left"
+                                            cw:Effects.Shadow="{ThemeResource CompatCardShadow}">
+                                            <Grid HorizontalAlignment="Center" Style="{StaticResource AcrylicGridCardStyle}">
+                                                <cwc:ConstrainedBox AspectRatio="1080:533">
+                                                    <shuxci:CachedImage
+                                                        HorizontalAlignment="Center"
+                                                        VerticalAlignment="Center"
+                                                        CornerRadius="{ThemeResource ControlCornerRadius}"
+                                                        Source="{x:Bind DataContext.Statistics.HistoryWishes.CurrentItem.BannerImage, Mode=OneWay}"
+                                                        Stretch="UniformToFill"/>
+                                                </cwc:ConstrainedBox>
+                                                <Border
+                                                    Grid.ColumnSpan="2"
+                                                    Background="{ThemeResource DarkOnlyOverlayMaskColorBrush}"
+                                                    IsHitTestVisible="False"/>
+                                            </Grid>
+                                        </Border>
+
+                                        <StackPanel Margin="16,0,0,0" Spacing="8">
+                                            <TextBlock
+                                                Margin="0,8,0,0"
+                                                Style="{StaticResource BaseTextBlockStyle}"
+                                                Text="{shuxm:ResourceString Name=ViewControlStatisticsCardOrangeText}"
+                                                Visibility="{x:Bind DataContext.Statistics.HistoryWishes.CurrentItem.SummaryList.Length, Converter={StaticResource Int32ToVisibilityConverter}, Mode=OneWay}"/>
+                                            <GridView
+                                                ItemTemplate="{StaticResource HistoryWishGridTemplate}"
+                                                ItemsSource="{x:Bind shux:ItemsSourceHelper.Create(DataContext.Statistics.HistoryWishes.CurrentItem.SummaryList, DataContext.Statistics.HistoryWishes.CurrentItem.SummaryList.IsDefaultOrEmpty), Mode=OneWay}"
+                                                SelectionMode="None"/>
+
+                                            <TextBlock
+                                                Margin="0,8,0,0"
+                                                Style="{StaticResource BaseTextBlockStyle}"
+                                                Text="{shuxm:ResourceString Name=ViewControlStatisticsCardPurpleText}"
+                                                Visibility="{x:Bind DataContext.Statistics.HistoryWishes.CurrentItem.PurpleList.Length, Converter={StaticResource Int32ToVisibilityConverter}, Mode=OneWay}"/>
+                                            <GridView
+                                                ItemTemplate="{StaticResource HistoryWishGridTemplate}"
+                                                ItemsSource="{x:Bind shux:ItemsSourceHelper.Create(DataContext.Statistics.HistoryWishes.CurrentItem.PurpleList, DataContext.Statistics.HistoryWishes.CurrentItem.PurpleList.IsDefaultOrEmpty), Mode=OneWay}"
+                                                SelectionMode="None"/>
+
+                                            <TextBlock
+                                                Margin="0,8,0,0"
+                                                Style="{StaticResource BaseTextBlockStyle}"
+                                                Text="{shuxm:ResourceString Name=ViewControlStatisticsCardBlueText}"
+                                                Visibility="{x:Bind DataContext.Statistics.HistoryWishes.CurrentItem.BlueList.Length, Converter={StaticResource Int32ToVisibilityConverter}, Mode=OneWay}"/>
+                                            <GridView
+                                                ItemTemplate="{StaticResource HistoryWishGridTemplate}"
+                                                ItemsSource="{x:Bind shux:ItemsSourceHelper.Create(DataContext.Statistics.HistoryWishes.CurrentItem.BlueList, DataContext.Statistics.HistoryWishes.CurrentItem.BlueList.IsDefaultOrEmpty), Mode=OneWay}"
+                                                SelectionMode="None"/>
+                                        </StackPanel>
+
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </SplitView.Content>
+                        </SplitView>
+                    </Border>
+                </Border>
+            </PivotItem>
+            <PivotItem x:Name="PivotAvatar" Header="{shuxm:ResourceString Name=ViewPageGachaLogPivotAvatar}">
+                <ScrollViewer>
+                    <StackPanel Margin="16,0,16,16">
+                        <Border Margin="0,16,0,0" cw:Effects.Shadow="{ThemeResource CompatCardShadow}">
+                            <Border Padding="16,16,12,4" Style="{ThemeResource AcrylicBorderCardStyle}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock
+                                        Foreground="{ThemeResource OrangeColorBrush}"
+                                        Style="{StaticResource BaseTextBlockStyle}"
+                                        Text="{shuxm:ResourceString Name=ViewControlStatisticsCardOrangeText}"/>
+                                    <GridView
+                                        ItemTemplate="{StaticResource HistoryWishGridTemplate}"
+                                        ItemsSource="{x:Bind shux:ItemsSourceHelper.Create(DataContext.Statistics.OrangeAvatars, DataContext.Statistics.OrangeAvatars.IsDefaultOrEmpty), Mode=OneWay}"
+                                        SelectionMode="None"/>
+                                </StackPanel>
+                            </Border>
+                        </Border>
+
+                        <Border Margin="0,16,0,0" cw:Effects.Shadow="{ThemeResource CompatCardShadow}">
+                            <Border Padding="16,16,12,4" Style="{ThemeResource AcrylicBorderCardStyle}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock
+                                        Foreground="{ThemeResource PurpleColorBrush}"
+                                        Style="{StaticResource BaseTextBlockStyle}"
+                                        Text="{shuxm:ResourceString Name=ViewControlStatisticsCardPurpleText}"/>
+                                    <GridView
+                                        ItemTemplate="{StaticResource HistoryWishGridTemplate}"
+                                        ItemsSource="{x:Bind shux:ItemsSourceHelper.Create(DataContext.Statistics.PurpleAvatars, DataContext.Statistics.PurpleAvatars.IsDefaultOrEmpty), Mode=OneWay}"
+                                        SelectionMode="None"/>
+                                </StackPanel>
+                            </Border>
+                        </Border>
+                        <Border
+                            Margin="0,16,0,0"
+                            cw:Effects.Shadow="{ThemeResource CompatCardShadow}"
+                            Visibility="{x:Bind DataContext.Statistics.UnknownAvatars.IsDefaultOrEmpty, Converter={StaticResource BoolToVisibilityRevertConverter}, Mode=OneWay, FallbackValue=Collapsed}">
+                            <Border Padding="16,16,12,4" Style="{ThemeResource AcrylicBorderCardStyle}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Style="{StaticResource BaseTextBlockStyle}" Text="{shuxm:ResourceString Name=ViewControlStatisticsCardUnknownText}"/>
+                                    <GridView
+                                        ItemTemplate="{StaticResource HistoryWishGridTemplate}"
+                                        ItemsSource="{x:Bind shux:ItemsSourceHelper.Create(DataContext.Statistics.UnknownAvatars, DataContext.Statistics.UnknownAvatars.IsDefaultOrEmpty), Mode=OneWay}"
+                                        SelectionMode="None"/>
+                                </StackPanel>
+                            </Border>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </PivotItem>
+            <PivotItem x:Name="PivotWeapon" Header="{shuxm:ResourceString Name=ViewPageGachaLogPivotWeapon}">
+                <ScrollViewer>
+                    <StackPanel Margin="16,0,16,16">
+                        <Border Margin="0,16,0,0" cw:Effects.Shadow="{ThemeResource CompatCardShadow}">
+                            <Border Padding="16,16,12,4" Style="{ThemeResource AcrylicBorderCardStyle}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock
+                                        Foreground="{ThemeResource OrangeColorBrush}"
+                                        Style="{StaticResource BaseTextBlockStyle}"
+                                        Text="{shuxm:ResourceString Name=ViewControlStatisticsCardOrangeText}"/>
+                                    <GridView
+                                        ItemTemplate="{StaticResource HistoryWishGridTemplate}"
+                                        ItemsSource="{x:Bind shux:ItemsSourceHelper.Create(DataContext.Statistics.OrangeWeapons, DataContext.Statistics.OrangeWeapons.IsDefaultOrEmpty), Mode=OneWay}"
+                                        SelectionMode="None"/>
+                                </StackPanel>
+                            </Border>
+                        </Border>
+                        <Border Margin="0,16,0,0" cw:Effects.Shadow="{ThemeResource CompatCardShadow}">
+                            <Border Padding="16,16,12,4" Style="{ThemeResource AcrylicBorderCardStyle}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock
+                                        Foreground="{ThemeResource PurpleColorBrush}"
+                                        Style="{StaticResource BaseTextBlockStyle}"
+                                        Text="{shuxm:ResourceString Name=ViewControlStatisticsCardPurpleText}"/>
+                                    <GridView
+                                        ItemTemplate="{StaticResource HistoryWishGridTemplate}"
+                                        ItemsSource="{x:Bind shux:ItemsSourceHelper.Create(DataContext.Statistics.PurpleWeapons, DataContext.Statistics.PurpleWeapons.IsDefaultOrEmpty), Mode=OneWay}"
+                                        SelectionMode="None"/>
+                                </StackPanel>
+                            </Border>
+                        </Border>
+                        <Border Margin="0,16,0,0" cw:Effects.Shadow="{ThemeResource CompatCardShadow}">
+                            <Border Padding="16,16,12,4" Style="{ThemeResource AcrylicBorderCardStyle}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock
+                                        Foreground="{ThemeResource BlueColorBrush}"
+                                        Style="{StaticResource BaseTextBlockStyle}"
+                                        Text="{shuxm:ResourceString Name=ViewControlStatisticsCardBlueText}"/>
+                                    <GridView
+                                        ItemTemplate="{StaticResource HistoryWishGridTemplate}"
+                                        ItemsSource="{x:Bind shux:ItemsSourceHelper.Create(DataContext.Statistics.BlueWeapons, DataContext.Statistics.BlueWeapons.IsDefaultOrEmpty), Mode=OneWay}"
+                                        SelectionMode="None"/>
+                                </StackPanel>
+                            </Border>
+                        </Border>
+                        <Border
+                            Margin="0,16,0,0"
+                            cw:Effects.Shadow="{ThemeResource CompatCardShadow}"
+                            Visibility="{x:Bind DataContext.Statistics.UnknownWeapons.IsDefaultOrEmpty, Converter={StaticResource BoolToVisibilityRevertConverter}, Mode=OneWay, FallbackValue=Collapsed}">
+                            <Border Padding="16,16,12,4" Style="{ThemeResource AcrylicBorderCardStyle}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Style="{StaticResource BaseTextBlockStyle}" Text="{shuxm:ResourceString Name=ViewControlStatisticsCardUnknownText}"/>
+                                    <GridView
+                                        ItemTemplate="{StaticResource HistoryWishGridTemplate}"
+                                        ItemsSource="{x:Bind shux:ItemsSourceHelper.Create(DataContext.Statistics.UnknownWeapons, DataContext.Statistics.UnknownWeapons.IsDefaultOrEmpty), Mode=OneWay}"
+                                        SelectionMode="None"/>
+                                </StackPanel>
+                            </Border>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </PivotItem>
+            <PivotItem x:Name="PivotCountdown" Header="{shuxm:ResourceString Name=ViewPageGachaLogPivotCountdown}">
+                <Grid>
+                    <shuxc:Loading
+                        Margin="16"
+                        CornerRadius="{ThemeResource ControlCornerRadius}"
+                        IsLoading="{x:Bind DataContext.WishCountdownViewModel.IsInitialized, Converter={StaticResource BoolNegationConverter}, Mode=OneWay}"
+                        Style="{ThemeResource DefaultLoadingViewStyle}"/>
+                    <ScrollViewer
+                        Margin="16,0"
+                        cw:ScrollViewerExtensions.HorizontalScrollBarMargin="0,0,-16,0"
+                        HorizontalScrollBarVisibility="Auto"
+                        HorizontalScrollMode="Enabled"
+                        VerticalScrollBarVisibility="Disabled"
+                        VerticalScrollMode="Disabled">
+                        <shuxcp:HorizontalEqualPanel
+                            Margin="0,16"
+                            MinItemWidth="320"
+                            Spacing="16">
+                            <mxi:Interaction.Behaviors>
+                                <shuxb:InvokeCommandOnLoadedBehavior Command="{x:Bind DataContext.WishCountdownViewModel.LoadCommand, Mode=OneWay}"/>
+                            </mxi:Interaction.Behaviors>
+                            <shuxvs:CountdownCard Title="{shuxm:ResourceString Name=ViewPageGachaLogOrangeAvatarCountdown}" Countdowns="{x:Bind DataContext.WishCountdownViewModel.WishCountdowns.OrangeAvatarItems, Mode=OneWay}"/>
+                            <shuxvs:CountdownCard Title="{shuxm:ResourceString Name=ViewPageGachaLogPurpleAvatarCountdown}" Countdowns="{x:Bind DataContext.WishCountdownViewModel.WishCountdowns.PurpleAvatarItems, Mode=OneWay}"/>
+                            <shuxvs:CountdownCard Title="{shuxm:ResourceString Name=ViewPageGachaLogOrangeWeaponCountdown}" Countdowns="{x:Bind DataContext.WishCountdownViewModel.WishCountdowns.OrangeWeaponItems, Mode=OneWay}"/>
+                            <shuxvs:CountdownCard Title="{shuxm:ResourceString Name=ViewPageGachaLogPurpleWeaponCountdown}" Countdowns="{x:Bind DataContext.WishCountdownViewModel.WishCountdowns.PurpleWeaponItems, Mode=OneWay}"/>
+                        </shuxcp:HorizontalEqualPanel>
+                    </ScrollViewer>
+                </Grid>
+
+            </PivotItem>
+            
+        </Pivot>
+    </shuxc:StandardView>
+    </Grid>
+</shuxc:ScopedPage>
