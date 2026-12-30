@@ -345,7 +345,7 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
                 : officialAvatars.Select(static a => new OfficialOverlayAvatarEntry
                 {
                     Id = a.Id,
-                    Name = a.Name,
+                    Name = a.Name ?? string.Empty,
                     Quality = (int)a.AvatarLevel,
                     WeaponType = (int)a.WeaponCatId,
                     ElementAttrId = (int)a.ElementAttrId,
@@ -357,7 +357,7 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
                 : officialWeapons.Select(static w => new OfficialOverlayWeaponEntry
                 {
                     Id = w.Id,
-                    Name = w.Name,
+                    Name = w.Name ?? string.Empty,
                     RankLevel = w.WeaponLevel,
                     WeaponType = w.WeaponCatId,
                     Icon = OfficialMetadataOverlayStore.BuildSyntheticWeaponIconName(w.Id),
