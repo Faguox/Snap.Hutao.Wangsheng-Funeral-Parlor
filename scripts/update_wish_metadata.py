@@ -24,9 +24,9 @@ from datetime import datetime, timedelta, timezone
 import html
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import re
-import shutil
 import sys
 import tempfile
 from typing import Any
@@ -758,6 +758,7 @@ def read_metadata_zip(zip_path: Path) -> dict[str, list[dict[str, Any]]]:
 
 def write_metadata_zip_atomic(zip_path: Path, data: dict[str, list[dict[str, Any]]]) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix=f".{zip_path.stem}.", suffix=".zip", dir=str(zip_path.parent))
+    os.close(fd)
     tmp_path = Path(tmp_name)
     try:
         with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
@@ -766,17 +767,11 @@ def write_metadata_zip_atomic(zip_path: Path, data: dict[str, list[dict[str, Any
                 info.compress_type = zipfile.ZIP_DEFLATED
                 payload = json.dumps(data[entry], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
                 zf.writestr(info, payload)
-        shutil.move(str(tmp_path), str(zip_path))
+        os.replace(tmp_path, zip_path)
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
         raise
-    finally:
-        try:
-            import os
-            os.close(fd)
-        except OSError:
-            pass
 
 
 def validate_merged_archives(
