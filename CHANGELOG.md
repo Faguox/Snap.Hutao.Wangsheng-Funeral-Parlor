@@ -2,6 +2,12 @@
 
 All notable changes to **Snap.Hutao.Wangsheng Funeral Parlor** will be documented in this file.
 
+## [1.0.2] - 2026-12-30
+
+### 修复
+
+- **根治祈愿官方角色与武器图标未触发下载**：修复 [`ImageCache.TryGetExistingFile`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Core/Caching/ImageCache.cs) 中 `cond ? bundled.File : null` 三元表达式因 `ValueFile` 存在 `implicit operator ValueFile(string?)` 隐式转换而始终返回非空 `Nullable<ValueFile>` 的 C# 类型推断陷阱，同时在 [`OfficialWishIconSyncService`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Service/GachaLog/OfficialWishIconSyncService.cs) 中增加 `HasValue` 双重校验与无条件扫描统计日志。
+
 ## [1.0.1] - 2026-12-30
 
 ### 修复

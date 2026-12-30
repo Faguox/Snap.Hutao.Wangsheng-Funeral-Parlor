@@ -81,9 +81,12 @@ public sealed partial class ImageCache : IImageCache
             return cached.File;
         }
 
-        return GetBundledFile(uri) is { } bundledPath && CachedImageResource.TryRead(bundledPath) is { } bundled
-            ? bundled.File
-            : null;
+        if (GetBundledFile(uri) is { } bundledPath && CachedImageResource.TryRead(bundledPath) is { } bundled)
+        {
+            return bundled.File;
+        }
+
+        return null;
     }
 
     public async ValueTask<ValueFile> GetFileFromCacheAsync(Uri uri, ElementTheme theme)

@@ -1,6 +1,7 @@
 // Copyright (c) DGP Studio. All rights reserved.
 // Licensed under the MIT license.
 
+using Snap.Hutao.Remastered.Core.IO;
 using Snap.Hutao.Remastered.Service.GachaLog;
 using System.Buffers.Binary;
 using System.Text;
@@ -57,6 +58,28 @@ public sealed class OfficialWishIconValidatorTest
         Assert.IsFalse(OfficialWishIconValidator.IsBlockedUpstreamStaticHost(new("https://act-webstatic.mihoyo.com/hk4e/e20200928calculate/item_icon/a/b.png")));
         Assert.IsFalse(OfficialWishIconValidator.IsBlockedUpstreamStaticHost(new("https://not-hutaorp.org/icon.png")));
         Assert.IsFalse(OfficialWishIconValidator.IsBlockedUpstreamStaticHost(null));
+    }
+
+    [TestMethod]
+    public void ValueFileNullablePatternHandlesImplicitNullConversion()
+    {
+        // Regression test: `cond ? valueFile : null` implicitly converts `null` via ValueFile(string?)
+        // producing a non-null Nullable<ValueFile> whose Value.HasValue is false.
+        ValueFile? explicitNull = ReturnExplicitNull();
+        Assert.IsTrue(explicitNull is null);
+        Assert.IsTrue(explicitNull is not { HasValue: true });
+
+        ValueFile? wrappedEmpty = (ValueFile)(string?)null;
+        Assert.IsFalse(wrappedEmpty is null);
+        Assert.IsTrue(wrappedEmpty is not { HasValue: true });
+
+        ValueFile? validFile = (ValueFile)"C:\\cache\\icon";
+        Assert.IsTrue(validFile is { HasValue: true });
+
+        static ValueFile? ReturnExplicitNull()
+        {
+            return null;
+        }
     }
 
     private static byte[] CreateSyntheticPngHeader(uint width, uint height)

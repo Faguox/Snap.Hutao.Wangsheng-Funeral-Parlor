@@ -106,6 +106,8 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
             Dictionary<uint, IconCacheTarget> missingAvatars = CollectMissingAvatars(avatars);
             Dictionary<uint, IconCacheTarget> missingWeapons = CollectMissingWeapons(weapons);
 
+            StartupDiagnostics.Write($"OfficialWishIconSync: scan avatars={avatars.Length} missing={missingAvatars.Count}, weapons={weapons.Length} missing={missingWeapons.Count}");
+
             if (missingAvatars.Count == 0 && missingWeapons.Count == 0)
             {
                 return 0;
@@ -120,7 +122,6 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
                 "Official wish icon sync starting: {MissingAvatars} missing avatars, {MissingWeapons} missing weapons",
                 missingAvatars.Count,
                 missingWeapons.Count);
-            StartupDiagnostics.Write($"OfficialWishIconSync: missing avatars={missingAvatars.Count}, weapons={missingWeapons.Count}");
 
             List<(IconCacheTarget Target, Uri OfficialUrl)> avatarQueue = [];
             List<(IconCacheTarget Target, Uri OfficialUrl)> weaponQueue = [];
@@ -272,7 +273,7 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
 
             string fileName = $"{avatar.Icon}.png";
             Uri cacheUri = StaticResourcesEndpoints.StaticRaw("AvatarIcon", fileName).ToUri();
-            if (imageCache.TryGetExistingFile(cacheUri) is null)
+            if (imageCache.TryGetExistingFile(cacheUri) is not { HasValue: true })
             {
                 missing.TryAdd(avatar.Id, new("AvatarIcon", fileName));
             }
@@ -294,7 +295,7 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
 
             string fileName = $"{weapon.Icon}.png";
             Uri cacheUri = StaticResourcesEndpoints.StaticRaw("EquipIcon", fileName).ToUri();
-            if (imageCache.TryGetExistingFile(cacheUri) is null)
+            if (imageCache.TryGetExistingFile(cacheUri) is not { HasValue: true })
             {
                 missing.TryAdd(weapon.Id, new("EquipIcon", fileName));
             }

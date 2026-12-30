@@ -3,7 +3,7 @@
 #define MyAppName "Snap.Hutao.Wangsheng Funeral Parlor"
 #define MyAppShortName "Snap.Hutao.Wangsheng Funeral Parlor"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.1"
+  #define MyAppVersion "1.0.2"
 #endif
 #define MyAppPublisher "Faguox"
 #define MyAppURL "https://github.com/Faguox/Snap.Hutao.Wangsheng-Funeral-Parlor"
