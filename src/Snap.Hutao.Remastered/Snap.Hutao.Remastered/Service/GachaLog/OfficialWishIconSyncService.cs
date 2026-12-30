@@ -4,6 +4,7 @@
 using Snap.Hutao.Remastered.Core.Caching;
 using Snap.Hutao.Remastered.Core.Diagnostics;
 using Snap.Hutao.Remastered.Service.Metadata;
+using Snap.Hutao.Remastered.Service.Metadata.Provider.Embedded;
 using Snap.Hutao.Remastered.Web.Endpoint.Hutao;
 using Snap.Hutao.Remastered.Web.Hoyolab.Takumi.Event.Calculate;
 using System.Collections.Immutable;
@@ -22,13 +23,16 @@ public interface IOfficialWishIconSyncService
     event Action? IconsUpdated;
 
     ValueTask<int> EnsureIconsCachedAsync(CancellationToken token = default);
+
+    ValueTask<int> EnsureIconsCachedAsync(bool forceCatalogRefresh, CancellationToken token = default);
 }
 
 /// <summary>
 /// Automatically populates local ImageCache entries for wish character &amp; weapon icons
-/// directly from official MiHoYo/HoYoLAB public calculator APIs (no login/cookie required,
-/// no third-party servers). Concurrent callers share a single in-flight sync task and receive
-/// the real downloaded count; UI listeners are notified as soon as avatars and weapons complete.
+/// and dynamically discovers newly released official characters &amp; weapons directly from
+/// MiHoYo / HoYoLAB public calculator APIs (no login/cookie required, no third-party servers).
+/// Concurrent callers share a single in-flight sync task and receive the real downloaded count;
+/// UI listeners are notified as soon as catalog updates or icon downloads complete.
 /// </summary>
 [Service(ServiceLifetime.Singleton, typeof(IOfficialWishIconSyncService))]
 public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncService
@@ -36,6 +40,7 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
     private const int MaxConcurrentDownloads = 8;
     private static readonly TimeSpan PerImageTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan FailureBackoff = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan CatalogRefreshInterval = TimeSpan.FromHours(24);
 
     private readonly IServiceProvider serviceProvider;
     private readonly IMetadataService metadataService;
@@ -45,6 +50,7 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
 
     private readonly Lock syncLock = new();
     private Task<int>? activeSyncTask;
+    private bool activeSyncForcedCatalogRefresh;
     private DateTimeOffset lastListFailureUtc = DateTimeOffset.MinValue;
 
     [GeneratedConstructor]
@@ -54,16 +60,28 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
 
     public ValueTask<int> EnsureIconsCachedAsync(CancellationToken token = default)
     {
+        return EnsureIconsCachedAsync(forceCatalogRefresh: false, token);
+    }
+
+    public ValueTask<int> EnsureIconsCachedAsync(bool forceCatalogRefresh, CancellationToken token = default)
+    {
         Task<int> sharedTask;
         lock (syncLock)
         {
-            if (activeSyncTask is { IsCompleted: false } inFlight)
+            if (activeSyncTask is { IsCompleted: false } inFlight && (!forceCatalogRefresh || activeSyncForcedCatalogRefresh))
             {
                 sharedTask = inFlight;
             }
+            else if (activeSyncTask is { IsCompleted: false } previousInFlight)
+            {
+                activeSyncForcedCatalogRefresh = true;
+                sharedTask = ChainForcedSyncAsync(previousInFlight, XamlApplicationLifetime.ShutdownToken);
+                activeSyncTask = sharedTask;
+            }
             else
             {
-                sharedTask = RunAndClearAsync(XamlApplicationLifetime.ShutdownToken);
+                activeSyncForcedCatalogRefresh = forceCatalogRefresh;
+                sharedTask = RunAndClearAsync(forceCatalogRefresh, XamlApplicationLifetime.ShutdownToken);
                 activeSyncTask = sharedTask;
             }
         }
@@ -71,22 +89,37 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
         return new(token.CanBeCanceled ? sharedTask.WaitAsync(token) : sharedTask);
     }
 
-    private async Task<int> RunAndClearAsync(CancellationToken token)
+    private async Task<int> ChainForcedSyncAsync(Task<int> previousInFlight, CancellationToken token)
     {
         try
         {
-            return await RunSyncCoreAsync(token).ConfigureAwait(false);
+            _ = await previousInFlight.ConfigureAwait(false);
+        }
+        catch
+        {
+            // Continue into forced catalog sync even if the earlier background pass failed.
+        }
+
+        return await RunAndClearAsync(forceCatalogRefresh: true, token).ConfigureAwait(false);
+    }
+
+    private async Task<int> RunAndClearAsync(bool forceCatalogRefresh, CancellationToken token)
+    {
+        try
+        {
+            return await RunSyncCoreAsync(forceCatalogRefresh, token).ConfigureAwait(false);
         }
         finally
         {
             lock (syncLock)
             {
                 activeSyncTask = null;
+                activeSyncForcedCatalogRefresh = false;
             }
         }
     }
 
-    private async Task<int> RunSyncCoreAsync(CancellationToken token)
+    private async Task<int> RunSyncCoreAsync(bool forceCatalogRefresh, CancellationToken token)
     {
         try
         {
@@ -103,65 +136,106 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
             ImmutableArray<MetadataAvatar> avatars = await metadataService.FromCacheOrSourceAsync<MetadataAvatar>(MetadataCategories.Avatar, token).ConfigureAwait(false);
             ImmutableArray<MetadataWeapon> weapons = await metadataService.FromCacheOrSourceAsync<MetadataWeapon>(MetadataCategories.Weapon, token).ConfigureAwait(false);
 
+            string overlayPath = EmbeddedMetadataProvider.GetOverlayFilePath();
+            OfficialMetadataOverlayDocument existingOverlay = OfficialMetadataOverlayStore.TryLoad(overlayPath);
+            DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+
             Dictionary<uint, IconCacheTarget> missingAvatars = CollectMissingAvatars(avatars);
             Dictionary<uint, IconCacheTarget> missingWeapons = CollectMissingWeapons(weapons);
+            bool needCatalogSync = forceCatalogRefresh || OfficialMetadataOverlayStore.IsRefreshDue(existingOverlay, nowUtc, CatalogRefreshInterval);
 
-            StartupDiagnostics.Write($"OfficialWishIconSync: scan avatars={avatars.Length} missing={missingAvatars.Count}, weapons={weapons.Length} missing={missingWeapons.Count}");
+            StartupDiagnostics.Write($"OfficialWishIconSync: scan avatars={avatars.Length} missing={missingAvatars.Count}, weapons={weapons.Length} missing={missingWeapons.Count}, catalogSync={needCatalogSync} (forced={forceCatalogRefresh})");
 
-            if (missingAvatars.Count == 0 && missingWeapons.Count == 0)
+            if (missingAvatars.Count == 0 && missingWeapons.Count == 0 && !needCatalogSync)
             {
                 return 0;
             }
 
-            if (DateTimeOffset.UtcNow - lastListFailureUtc < FailureBackoff)
+            if (!forceCatalogRefresh && nowUtc - lastListFailureUtc < FailureBackoff)
             {
                 return 0;
             }
 
             logger.LogInformation(
-                "Official wish icon sync starting: {MissingAvatars} missing avatars, {MissingWeapons} missing weapons",
+                "Official wish icon & catalog sync starting: {MissingAvatars} missing avatars, {MissingWeapons} missing weapons, catalogSync={CatalogSync}",
                 missingAvatars.Count,
-                missingWeapons.Count);
+                missingWeapons.Count,
+                needCatalogSync);
 
-            List<(IconCacheTarget Target, Uri OfficialUrl)> avatarQueue = [];
-            List<(IconCacheTarget Target, Uri OfficialUrl)> weaponQueue = [];
+            ImmutableArray<CalculateAvatar> officialAvatars = [];
+            ImmutableArray<CalculateWeapon> officialWeapons = [];
 
             using (IServiceScope scope = serviceProvider.CreateScope())
             {
                 CalculateClient calculateClient = scope.ServiceProvider.GetRequiredService<CalculateClient>();
 
-                if (missingAvatars.Count > 0)
+                if (missingAvatars.Count > 0 || needCatalogSync)
                 {
-                    ImmutableArray<CalculateAvatar> officialAvatars = await FetchOfficialAvatarsWithFallbackAsync(calculateClient, token).ConfigureAwait(false);
-                    foreach (CalculateAvatar entry in officialAvatars)
-                    {
-                        if (missingAvatars.Remove(entry.Id, out IconCacheTarget target)
-                            && OfficialWishIconValidator.IsAllowedOfficialIconUrl(entry.Icon))
-                        {
-                            avatarQueue.Add((target, entry.Icon));
-                        }
-                    }
+                    officialAvatars = await FetchOfficialAvatarsWithFallbackAsync(calculateClient, token).ConfigureAwait(false);
                 }
 
-                if (missingWeapons.Count > 0)
+                if (missingWeapons.Count > 0 || needCatalogSync)
                 {
-                    ImmutableArray<CalculateWeapon> officialWeapons = await FetchOfficialWeaponsWithFallbackAsync(calculateClient, token).ConfigureAwait(false);
-                    foreach (CalculateWeapon entry in officialWeapons)
+                    officialWeapons = await FetchOfficialWeaponsWithFallbackAsync(calculateClient, token).ConfigureAwait(false);
+                }
+            }
+
+            bool catalogChanged = false;
+            if (needCatalogSync && (!officialAvatars.IsDefaultOrEmpty || !officialWeapons.IsDefaultOrEmpty))
+            {
+                catalogChanged = TryPersistCatalogOverlay(overlayPath, existingOverlay, avatars, weapons, officialAvatars, officialWeapons, nowUtc);
+                if (catalogChanged)
+                {
+                    metadataService.ClearCache();
+                    avatars = await metadataService.FromCacheOrSourceAsync<MetadataAvatar>(MetadataCategories.Avatar, token).ConfigureAwait(false);
+                    weapons = await metadataService.FromCacheOrSourceAsync<MetadataWeapon>(MetadataCategories.Weapon, token).ConfigureAwait(false);
+                    missingAvatars = CollectMissingAvatars(avatars);
+                    missingWeapons = CollectMissingWeapons(weapons);
+                }
+            }
+
+            List<(IconCacheTarget Target, Uri OfficialUrl)> avatarQueue = [];
+            List<(IconCacheTarget Target, Uri OfficialUrl)> weaponQueue = [];
+
+            if (missingAvatars.Count > 0 && !officialAvatars.IsDefaultOrEmpty)
+            {
+                foreach (CalculateAvatar entry in officialAvatars)
+                {
+                    if (missingAvatars.Remove(entry.Id, out IconCacheTarget target)
+                        && OfficialWishIconValidator.IsAllowedOfficialIconUrl(entry.Icon))
                     {
-                        if (missingWeapons.Remove(entry.Id, out IconCacheTarget target)
-                            && OfficialWishIconValidator.IsAllowedOfficialIconUrl(entry.Icon))
-                        {
-                            weaponQueue.Add((target, entry.Icon));
-                        }
+                        avatarQueue.Add((target, entry.Icon));
+                    }
+                }
+            }
+
+            if (missingWeapons.Count > 0 && !officialWeapons.IsDefaultOrEmpty)
+            {
+                foreach (CalculateWeapon entry in officialWeapons)
+                {
+                    if (missingWeapons.Remove(entry.Id, out IconCacheTarget target)
+                        && OfficialWishIconValidator.IsAllowedOfficialIconUrl(entry.Icon))
+                    {
+                        weaponQueue.Add((target, entry.Icon));
                     }
                 }
             }
 
             if (avatarQueue.Count == 0 && weaponQueue.Count == 0)
             {
-                lastListFailureUtc = DateTimeOffset.UtcNow;
-                logger.LogWarning("Official wish icon sync received no matching official icon URLs; backing off for {Minutes}m", FailureBackoff.TotalMinutes);
-                StartupDiagnostics.Write("OfficialWishIconSync: official list returned 0 matching URLs; backing off");
+                if (catalogChanged)
+                {
+                    NotifyIconsUpdated();
+                    return 0;
+                }
+
+                if (officialAvatars.IsDefaultOrEmpty && officialWeapons.IsDefaultOrEmpty)
+                {
+                    lastListFailureUtc = DateTimeOffset.UtcNow;
+                    logger.LogWarning("Official wish icon sync received no matching official icon URLs; backing off for {Minutes}m", FailureBackoff.TotalMinutes);
+                    StartupDiagnostics.Write("OfficialWishIconSync: official list returned 0 matching URLs; backing off");
+                }
+
                 return 0;
             }
 
@@ -170,6 +244,7 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
 
             int totalSaved = 0;
             int totalFailed = 0;
+            bool notified = false;
 
             // Download avatars first and notify listeners immediately so character grids render quickly.
             if (avatarQueue.Count > 0)
@@ -177,9 +252,10 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
                 (int avatarsSaved, int avatarsFailed) = await DownloadBatchAsync(httpClient, avatarQueue, token).ConfigureAwait(false);
                 totalSaved += avatarsSaved;
                 totalFailed += avatarsFailed;
-                if (avatarsSaved > 0)
+                if (avatarsSaved > 0 || catalogChanged)
                 {
                     NotifyIconsUpdated();
+                    notified = true;
                 }
             }
 
@@ -188,10 +264,16 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
                 (int weaponsSaved, int weaponsFailed) = await DownloadBatchAsync(httpClient, weaponQueue, token).ConfigureAwait(false);
                 totalSaved += weaponsSaved;
                 totalFailed += weaponsFailed;
-                if (weaponsSaved > 0)
+                if (weaponsSaved > 0 || (catalogChanged && !notified))
                 {
                     NotifyIconsUpdated();
+                    notified = true;
                 }
+            }
+
+            if (catalogChanged && !notified)
+            {
+                NotifyIconsUpdated();
             }
 
             if (totalSaved == 0 && totalFailed > 0)
@@ -200,12 +282,13 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
             }
 
             logger.LogInformation(
-                "Official wish icon sync completed: {Downloaded} saved, {Failed} failed (avatarsQueued={AvatarsQueued}, weaponsQueued={WeaponsQueued})",
+                "Official wish icon sync completed: {Downloaded} saved, {Failed} failed (avatarsQueued={AvatarsQueued}, weaponsQueued={WeaponsQueued}, catalogChanged={CatalogChanged})",
                 totalSaved,
                 totalFailed,
                 avatarQueue.Count,
-                weaponQueue.Count);
-            StartupDiagnostics.Write($"OfficialWishIconSync: completed saved={totalSaved}, failed={totalFailed}, avatarsQueued={avatarQueue.Count}, weaponsQueued={weaponQueue.Count}");
+                weaponQueue.Count,
+                catalogChanged);
+            StartupDiagnostics.Write($"OfficialWishIconSync: completed saved={totalSaved}, failed={totalFailed}, avatarsQueued={avatarQueue.Count}, weaponsQueued={weaponQueue.Count}, catalogChanged={catalogChanged}");
 
             return totalSaved;
         }
@@ -219,6 +302,99 @@ public sealed partial class OfficialWishIconSyncService : IOfficialWishIconSyncS
             logger.LogWarning(ex, "Official wish icon sync encountered an error");
             StartupDiagnostics.Write($"OfficialWishIconSync: error {ex.GetType().Name}: {ex.Message}");
             return 0;
+        }
+    }
+
+    private bool TryPersistCatalogOverlay(
+        string overlayPath,
+        OfficialMetadataOverlayDocument existingOverlay,
+        ImmutableArray<MetadataAvatar> currentAvatars,
+        ImmutableArray<MetadataWeapon> currentWeapons,
+        ImmutableArray<CalculateAvatar> officialAvatars,
+        ImmutableArray<CalculateWeapon> officialWeapons,
+        DateTimeOffset nowUtc)
+    {
+        try
+        {
+            HashSet<uint> existingOverlayAvatarIds = [.. existingOverlay.Avatars.Select(static a => a.Id)];
+            HashSet<uint> embeddedAvatarIds = [];
+            HashSet<string> embeddedAvatarNames = new(StringComparer.Ordinal);
+            foreach (MetadataAvatar avatar in currentAvatars)
+            {
+                if (!existingOverlayAvatarIds.Contains(avatar.Id))
+                {
+                    embeddedAvatarIds.Add(avatar.Id);
+                    embeddedAvatarNames.Add(avatar.Name);
+                }
+            }
+
+            HashSet<uint> existingOverlayWeaponIds = [.. existingOverlay.Weapons.Select(static w => w.Id)];
+            HashSet<uint> embeddedWeaponIds = [];
+            HashSet<string> embeddedWeaponNames = new(StringComparer.Ordinal);
+            foreach (MetadataWeapon weapon in currentWeapons)
+            {
+                if (!existingOverlayWeaponIds.Contains(weapon.Id))
+                {
+                    embeddedWeaponIds.Add(weapon.Id);
+                    embeddedWeaponNames.Add(weapon.Name);
+                }
+            }
+
+            IEnumerable<OfficialOverlayAvatarEntry> discoveredAvatars = officialAvatars.IsDefaultOrEmpty
+                ? []
+                : officialAvatars.Select(static a => new OfficialOverlayAvatarEntry
+                {
+                    Id = a.Id,
+                    Name = a.Name,
+                    Quality = (int)a.AvatarLevel,
+                    WeaponType = (int)a.WeaponCatId,
+                    ElementAttrId = (int)a.ElementAttrId,
+                    Icon = OfficialMetadataOverlayStore.BuildSyntheticAvatarIconName(a.Id),
+                });
+
+            IEnumerable<OfficialOverlayWeaponEntry> discoveredWeapons = officialWeapons.IsDefaultOrEmpty
+                ? []
+                : officialWeapons.Select(static w => new OfficialOverlayWeaponEntry
+                {
+                    Id = w.Id,
+                    Name = w.Name,
+                    RankLevel = w.WeaponLevel,
+                    WeaponType = w.WeaponCatId,
+                    Icon = OfficialMetadataOverlayStore.BuildSyntheticWeaponIconName(w.Id),
+                });
+
+            DateTimeOffset effectiveTimestamp = !officialAvatars.IsDefaultOrEmpty && !officialWeapons.IsDefaultOrEmpty
+                ? nowUtc
+                : existingOverlay.UpdatedAtUtc;
+
+            OfficialMetadataOverlayMergeResult merged = OfficialMetadataOverlayStore.MergeDiscoveredItems(
+                existingOverlay,
+                embeddedAvatarIds,
+                embeddedAvatarNames,
+                discoveredAvatars,
+                embeddedWeaponIds,
+                embeddedWeaponNames,
+                discoveredWeapons,
+                effectiveTimestamp);
+
+            OfficialMetadataOverlayStore.SaveAtomic(overlayPath, merged.Document);
+            if (merged.HasCatalogChanges)
+            {
+                logger.LogInformation(
+                    "Official metadata overlay updated: +{AddedAvatars} avatars, +{AddedWeapons} weapons, -{Pruned} pruned",
+                    merged.AddedAvatars,
+                    merged.AddedWeapons,
+                    merged.PrunedEntries);
+                StartupDiagnostics.Write($"OfficialWishIconSync: overlay updated +{merged.AddedAvatars} avatars, +{merged.AddedWeapons} weapons, -{merged.PrunedEntries} pruned");
+            }
+
+            return merged.HasCatalogChanges;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed persisting official metadata overlay");
+            StartupDiagnostics.Write($"OfficialWishIconSync: overlay persist error {ex.GetType().Name}: {ex.Message}");
+            return false;
         }
     }
 

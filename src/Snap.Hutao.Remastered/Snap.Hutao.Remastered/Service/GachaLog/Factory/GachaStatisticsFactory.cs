@@ -53,6 +53,34 @@ public sealed partial class GachaStatisticsFactory : IGachaStatisticsFactory
             .GroupBy(b => b.ConfigType)
             .ToDictionary(g => g.Key, g => g.ToList().SortBy(b => b.From));
 
+        // Self-learn any 5-star avatar or weapon observed on the user's Standard (200) banner so
+        // future additions to the standard pool are still recognized accurately in fallback mode.
+        HashSet<uint> observedStandardOrangeAvatarIds = [];
+        HashSet<uint> observedStandardOrangeWeaponIds = [];
+        foreach (ref readonly GachaItem item in context.Items.AsSpan())
+        {
+            if (item.GachaType is not GachaType.Standard)
+            {
+                continue;
+            }
+
+            switch (item.ItemId.StringLength)
+            {
+                case 8U:
+                    if (context.Metadata.GetAvatar(item.ItemId).Quality is QualityType.QUALITY_ORANGE)
+                    {
+                        observedStandardOrangeAvatarIds.Add(item.ItemId);
+                    }
+                    break;
+                case 5U:
+                    if (context.Metadata.GetWeapon(item.ItemId).RankLevel is QualityType.QUALITY_ORANGE)
+                    {
+                        observedStandardOrangeWeaponIds.Add(item.ItemId);
+                    }
+                    break;
+            }
+        }
+
         // Items are ordered by precise time, first is oldest
         foreach (ref readonly GachaItem item in context.Items.AsSpan())
         {
@@ -74,7 +102,13 @@ public sealed partial class GachaStatisticsFactory : IGachaStatisticsFactory
                         {
                             case QualityType.QUALITY_ORANGE:
                                 itemCounter.OrangeAvatar.IncreaseByOne(avatar);
-                                isUp = targetHistoryWishBuilder?.IncreaseOrange(avatar) ?? false;
+                                isUp = targetHistoryWishBuilder is not null
+                                    ? targetHistoryWishBuilder.IncreaseOrange(avatar)
+                                    : OfficialWishFallbackEvaluator.ResolveFallbackAvatarIsUp(
+                                        (int)item.GachaType,
+                                        avatar.Id,
+                                        AvatarIds.IsStandardWish(avatar.Id),
+                                        observedStandardOrangeAvatarIds);
                                 break;
                             case QualityType.QUALITY_PURPLE:
                                 itemCounter.PurpleAvatar.IncreaseByOne(avatar);
@@ -101,7 +135,13 @@ public sealed partial class GachaStatisticsFactory : IGachaStatisticsFactory
                         switch (weapon.RankLevel)
                         {
                             case QualityType.QUALITY_ORANGE:
-                                isUp = targetHistoryWishBuilder?.IncreaseOrange(weapon) ?? false;
+                                isUp = targetHistoryWishBuilder is not null
+                                    ? targetHistoryWishBuilder.IncreaseOrange(weapon)
+                                    : OfficialWishFallbackEvaluator.ResolveFallbackWeaponIsUp(
+                                        (int)item.GachaType,
+                                        weapon.Id,
+                                        WeaponIds.IsOrangeStandardWish(weapon.Id),
+                                        observedStandardOrangeWeaponIds);
                                 itemCounter.OrangeWeapon.IncreaseByOne(weapon);
                                 break;
                             case QualityType.QUALITY_PURPLE:

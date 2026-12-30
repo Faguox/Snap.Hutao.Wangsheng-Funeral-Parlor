@@ -46,6 +46,7 @@ public sealed partial class GachaLogViewModel : Abstraction.ViewModel
 
     private bool suppressCurrentItemChangedHandling;
     private int isIconRefreshScheduled;
+    private int hasRequestedUnknownCatalogRefresh;
     private GachaLogServiceMetadataContext? metadataContext;
     private AppOptions? appOptions;
 
@@ -384,6 +385,7 @@ public sealed partial class GachaLogViewModel : Abstraction.ViewModel
                     finally
                     {
                         suppressCurrentItemChangedHandling = false;
+                        Volatile.Write(ref hasRequestedUnknownCatalogRefresh, 0);
                         await UpdateStatisticsAsync(Archives?.CurrentItem).ConfigureAwait(false);
                         officialWishIconSyncService.EnsureIconsCachedAsync(XamlApplicationLifetime.ShutdownToken).AsTask().SafeForget();
                     }
@@ -516,6 +518,12 @@ public sealed partial class GachaLogViewModel : Abstraction.ViewModel
             await taskContext.SwitchToMainThreadAsync();
             Statistics = statistics;
             IsInitialized = true;
+
+            if ((!statistics.UnknownAvatars.IsDefaultOrEmpty || !statistics.UnknownWeapons.IsDefaultOrEmpty)
+                && Interlocked.Exchange(ref hasRequestedUnknownCatalogRefresh, 1) == 0)
+            {
+                officialWishIconSyncService.EnsureIconsCachedAsync(forceCatalogRefresh: true, XamlApplicationLifetime.ShutdownToken).AsTask().SafeForget();
+            }
         }
         catch (Exception ex)
         {
@@ -539,6 +547,18 @@ public sealed partial class GachaLogViewModel : Abstraction.ViewModel
     {
         try
         {
+            if (CancellationToken.IsCancellationRequested || XamlApplicationLifetime.Exiting)
+            {
+                return;
+            }
+
+            if (metadataService.IsInitialized)
+            {
+                metadataContext = await metadataService
+                    .GetContextAsync<GachaLogServiceMetadataContext>(CancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             await taskContext.SwitchToMainThreadAsync();
             if (CancellationToken.IsCancellationRequested || XamlApplicationLifetime.Exiting)
             {
@@ -549,6 +569,14 @@ public sealed partial class GachaLogViewModel : Abstraction.ViewModel
             {
                 await UpdateStatisticsAsync(currentArchive).ConfigureAwait(false);
             }
+        }
+        catch (OperationCanceledException)
+        {
+            // Ignore cancellation while navigating away or exiting.
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Refreshing wish statistics after official catalog/icon sync failed");
         }
         finally
         {

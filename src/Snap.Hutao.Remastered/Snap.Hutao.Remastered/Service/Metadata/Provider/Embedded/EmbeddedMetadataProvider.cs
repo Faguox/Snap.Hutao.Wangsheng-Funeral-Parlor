@@ -1,17 +1,23 @@
 // Copyright (c) DGP Studio. All rights reserved.
 // Licensed under the MIT license.
 
+using Snap.Hutao.Remastered.Core;
 using Snap.Hutao.Remastered.Core.Text.Json;
+using Snap.Hutao.Remastered.Model.Intrinsic;
 using System.Collections.Immutable;
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using MetadataAvatar = Snap.Hutao.Remastered.Model.Metadata.Avatar.Avatar;
+using MetadataFetterInfo = Snap.Hutao.Remastered.Model.Metadata.Avatar.FetterInfo;
+using MetadataWeapon = Snap.Hutao.Remastered.Model.Metadata.Weapon.Weapon;
 
 namespace Snap.Hutao.Remastered.Service.Metadata.Provider.Embedded;
 
 /// <summary>
 /// Built-in offline metadata fallback bundled with the application so wish history, UIGF import/export,
 /// and profile picture resolution remain functional even when remote metadata servers are unreachable.
+/// Also merges locally discovered official avatars/weapons from <see cref="OfficialMetadataOverlayStore"/>.
 /// </summary>
 [Service(ServiceLifetime.Singleton, typeof(IMetadataProvider), Key = MetadataSourceKind.Embedded)]
 public sealed partial class EmbeddedMetadataProvider : MetadataProviderBase
@@ -31,6 +37,11 @@ public sealed partial class EmbeddedMetadataProvider : MetadataProviderBase
     public override MetadataSourceKind Kind
     {
         get => MetadataSourceKind.Embedded;
+    }
+
+    public static string GetOverlayFilePath()
+    {
+        return Path.Combine(HutaoRuntime.DataDirectory, "MetadataOverlay", "catalog_overlay.json");
     }
 
     /// <inheritdoc/>
@@ -101,6 +112,161 @@ public sealed partial class EmbeddedMetadataProvider : MetadataProviderBase
 
         using Stream entryStream = entry.Open();
         ImmutableArray<T> items = await JsonSerialize.DeserializeAsync<ImmutableArray<T>>(entryStream, options, token).ConfigureAwait(false);
-        return items.IsDefault ? [] : items;
+        ImmutableArray<T> baseline = items.IsDefault ? [] : items;
+
+        if (typeof(T) == typeof(MetadataAvatar) && string.Equals(category.Name, MetadataCategories.Avatar.Name, StringComparison.Ordinal))
+        {
+            ImmutableArray<MetadataAvatar> mergedAvatars = MergeAvatarOverlay(Unsafe.As<ImmutableArray<T>, ImmutableArray<MetadataAvatar>>(ref baseline));
+            return Unsafe.As<ImmutableArray<MetadataAvatar>, ImmutableArray<T>>(ref mergedAvatars);
+        }
+
+        if (typeof(T) == typeof(MetadataWeapon) && string.Equals(category.Name, MetadataCategories.Weapon.Name, StringComparison.Ordinal))
+        {
+            ImmutableArray<MetadataWeapon> mergedWeapons = MergeWeaponOverlay(Unsafe.As<ImmutableArray<T>, ImmutableArray<MetadataWeapon>>(ref baseline));
+            return Unsafe.As<ImmutableArray<MetadataWeapon>, ImmutableArray<T>>(ref mergedWeapons);
+        }
+
+        return baseline;
+    }
+
+    private ImmutableArray<MetadataAvatar> MergeAvatarOverlay(ImmutableArray<MetadataAvatar> baseline)
+    {
+        OfficialMetadataOverlayDocument overlay = OfficialMetadataOverlayStore.TryLoad(GetOverlayFilePath());
+        if (overlay.Avatars.Count == 0)
+        {
+            return baseline;
+        }
+
+        HashSet<uint> existingIds = [.. baseline.Select(static a => (uint)a.Id)];
+        HashSet<string> existingNames = new(baseline.Select(static a => a.Name), StringComparer.Ordinal);
+
+        ImmutableArray<MetadataAvatar>.Builder builder = ImmutableArray.CreateBuilder<MetadataAvatar>(baseline.Length + overlay.Avatars.Count);
+        builder.AddRange(baseline);
+
+        int mergedCount = 0;
+        foreach (OfficialOverlayAvatarEntry entry in overlay.Avatars)
+        {
+            if (OfficialMetadataOverlayStore.IsMasterAvatarId(entry.Id)
+                || entry.Quality is not (4 or 5)
+                || string.IsNullOrWhiteSpace(entry.Name)
+                || existingIds.Contains(entry.Id)
+                || existingNames.Contains(entry.Name))
+            {
+                continue;
+            }
+
+            string icon = OfficialMetadataOverlayStore.IsValidIconKey(entry.Icon)
+                ? entry.Icon
+                : OfficialMetadataOverlayStore.BuildSyntheticAvatarIconName(entry.Id);
+
+            MetadataAvatar avatar = new()
+            {
+                Id = entry.Id,
+                PromoteId = entry.Id,
+                Sort = entry.Id,
+                Body = BodyType.BODY_NONE,
+                Icon = icon,
+                SideIcon = icon,
+                Name = entry.Name,
+                Description = string.Empty,
+                BeginTime = overlay.UpdatedAtUtc == default ? DateTimeOffset.UtcNow : overlay.UpdatedAtUtc,
+                Quality = (QualityType)entry.Quality,
+                Weapon = (WeaponType)entry.WeaponType,
+                FetterInfo = new MetadataFetterInfo
+                {
+                    Title = string.Empty,
+                    Detail = string.Empty,
+                    Native = string.Empty,
+                    VisionBefore = MapElementAttrIdToLocalizedVision(entry.ElementAttrId),
+                    ConstellationBefore = string.Empty,
+                    CvChinese = string.Empty,
+                    CvJapanese = string.Empty,
+                    CvEnglish = string.Empty,
+                    CvKorean = string.Empty,
+                },
+            };
+
+            avatar.OnDeserialized();
+            builder.Add(avatar);
+            existingIds.Add(entry.Id);
+            existingNames.Add(entry.Name);
+            mergedCount++;
+        }
+
+        if (mergedCount > 0)
+        {
+            Logger.LogInformation("Merged {Count} dynamically discovered official avatars into embedded metadata", mergedCount);
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private ImmutableArray<MetadataWeapon> MergeWeaponOverlay(ImmutableArray<MetadataWeapon> baseline)
+    {
+        OfficialMetadataOverlayDocument overlay = OfficialMetadataOverlayStore.TryLoad(GetOverlayFilePath());
+        if (overlay.Weapons.Count == 0)
+        {
+            return baseline;
+        }
+
+        HashSet<uint> existingIds = [.. baseline.Select(static w => (uint)w.Id)];
+        HashSet<string> existingNames = new(baseline.Select(static w => w.Name), StringComparer.Ordinal);
+
+        ImmutableArray<MetadataWeapon>.Builder builder = ImmutableArray.CreateBuilder<MetadataWeapon>(baseline.Length + overlay.Weapons.Count);
+        builder.AddRange(baseline);
+
+        int mergedCount = 0;
+        foreach (OfficialOverlayWeaponEntry entry in overlay.Weapons)
+        {
+            if (entry.RankLevel is not (3 or 4 or 5)
+                || string.IsNullOrWhiteSpace(entry.Name)
+                || existingIds.Contains(entry.Id)
+                || existingNames.Contains(entry.Name))
+            {
+                continue;
+            }
+
+            string icon = OfficialMetadataOverlayStore.IsValidIconKey(entry.Icon)
+                ? entry.Icon
+                : OfficialMetadataOverlayStore.BuildSyntheticWeaponIconName(entry.Id);
+
+            builder.Add(new()
+            {
+                Id = entry.Id,
+                PromoteId = entry.Id,
+                Sort = entry.Id,
+                WeaponType = (WeaponType)entry.WeaponType,
+                RankLevel = (QualityType)entry.RankLevel,
+                Name = entry.Name,
+                Description = string.Empty,
+                Icon = icon,
+                AwakenIcon = icon,
+            });
+            existingIds.Add(entry.Id);
+            existingNames.Add(entry.Name);
+            mergedCount++;
+        }
+
+        if (mergedCount > 0)
+        {
+            Logger.LogInformation("Merged {Count} dynamically discovered official weapons into embedded metadata", mergedCount);
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private static string MapElementAttrIdToLocalizedVision(int elementAttrId)
+    {
+        return elementAttrId switch
+        {
+            1 => SH.ModelIntrinsicElementNameFire,
+            2 => SH.ModelIntrinsicElementNameWind,
+            3 => SH.ModelIntrinsicElementNameRock,
+            4 => SH.ModelIntrinsicElementNameGrass,
+            5 => SH.ModelIntrinsicElementNameElec,
+            6 => SH.ModelIntrinsicElementNameWater,
+            7 => SH.ModelIntrinsicElementNameIce,
+            _ => string.Empty,
+        };
     }
 }

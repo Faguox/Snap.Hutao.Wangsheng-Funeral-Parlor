@@ -2,6 +2,20 @@
 
 All notable changes to **Snap.Hutao.Wangsheng Funeral Parlor** will be documented in this file.
 
+## [1.1.0] - 2026-12-30
+
+### 新增
+
+- **祈愿元数据运行时自进化（无需更新软件即可识别新版本角色与武器）**：
+  - 新增本地增量叠加层 [`OfficialMetadataOverlayStore`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Service/Metadata/Provider/Embedded/OfficialMetadataOverlay.cs)（持久化至 `MetadataOverlay\catalog_overlay.json`，支持原子写入与软件升级后自动淘汰已内嵌条目）。
+  - [`OfficialWishIconSyncService`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Service/GachaLog/OfficialWishIconSyncService.cs) 在后台每 24 小时或祈愿页发现未知新物品时，直接通过米哈游 / HoYoLAB 公开养成计算器接口发现新增角色/武器，生成符合缓存规范的合成图标键（`UI_AvatarIcon_Id_{id}` / `UI_EquipIcon_Id_{id}`），立即缓存官方 CDN 图标并刷新 [`EmbeddedMetadataProvider`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Service/Metadata/Provider/Embedded/EmbeddedMetadataProvider.cs) 与 [`GachaLogViewModel`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/ViewModel/GachaLog/GachaLogViewModel.cs)。
+- **新卡池小保底「歪 / 不歪」与大保底自动兜底**：
+  - 新增 [`OfficialWishFallbackEvaluator`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Service/GachaLog/Factory/OfficialWishFallbackEvaluator.cs) 并接入 [`GachaStatisticsFactory`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Service/GachaLog/Factory/GachaStatisticsFactory.cs)：历史卡池继续精确匹配内嵌 `GachaEvent.json`；超出内嵌时间表的未来新卡池自动结合内置常驻名单与本账号常驻祈愿（200）自学习的常驻五星集合判定 `IsUp` 与后续大保底 `IsGuarantee`。
+- **GitHub Actions 无人值守定期更新离线包与自动发布**：
+  - 新增纯标准库脚本 [`scripts/update_wish_metadata.py`](scripts/update_wish_metadata.py) 及单元测试 [`scripts/test_update_wish_metadata.py`](scripts/test_update_wish_metadata.py)，定期直连米哈游 / HoYoLAB 官方计算器与游戏内公告接口，仅做 Append-Only 增量追加并执行严格结构与跨语言一致性校验。
+  - 新增 [`.github/workflows/update-metadata.yml`](.github/workflows/update-metadata.yml)（每 3 天定时巡检 + 支持手动 `dry_run` 触发）并升级 [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml) 为可复用发布流：检测到新角色/武器/卡池后，先跑完 Windows 全量 C# 单元测试，全部通过后自动递增版本号提交 `main`、打 Tag 并打包发布新版 Release。
+- **测试覆盖**：新增 [`OfficialWishSelfEvolutionTest`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered.Test/RuntimeBehavior/OfficialWishSelfEvolutionTest.cs)，覆盖合成图标键契约、增量叠加层合并/淘汰/损坏恢复、兜底判歪逻辑及内嵌 `WishMetadata_CHS/EN.zip` 完整性校验。
+
 ## [1.0.2] - 2026-12-30
 
 ### 修复

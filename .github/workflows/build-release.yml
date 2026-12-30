@@ -9,7 +9,21 @@ on:
   workflow_dispatch:
     inputs:
       app_version:
-        description: 'Optional installer version override (e.g. 1.0.0)'
+        description: 'Optional installer version override (e.g. 1.1.0)'
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      checkout_ref:
+        description: 'Optional git ref to checkout (e.g. refs/tags/v1.1.1)'
+        required: false
+        type: string
+      release_tag:
+        description: 'Optional tag name to build and publish as a GitHub Release (e.g. v1.1.1)'
+        required: false
+        type: string
+      extra_release_notes:
+        description: 'Optional Markdown summary prepended to GitHub Release notes'
         required: false
         type: string
 
@@ -17,8 +31,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-release-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: build-release-${{ inputs.release_tag || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release_tag == '' }}
 
 jobs:
   windows-build:
@@ -28,6 +42,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref || '' }}
+
+      - name: Run Python metadata updater tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s scripts -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { throw 'Python metadata updater tests failed.' }
 
       - name: Setup .NET 11
         uses: actions/setup-dotnet@v6
@@ -52,18 +74,29 @@ jobs:
       - name: Resolve version
         id: version
         shell: pwsh
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_APP_VERSION: ${{ inputs.app_version }}
         run: |
           $ref = "${{ github.ref }}"
-          $override = "${{ inputs.app_version }}"
-          if ($ref.StartsWith("refs/tags/v")) {
+          $releaseTag = $env:INPUT_RELEASE_TAG
+          $override = $env:INPUT_APP_VERSION
+          if (-not [string]::IsNullOrWhiteSpace($releaseTag)) {
+            $resolvedTag = $releaseTag.Trim()
+            $appVersion = $resolvedTag.TrimStart('v')
+          } elseif ($ref.StartsWith("refs/tags/v")) {
+            $resolvedTag = "${{ github.ref_name }}"
             $appVersion = $ref.Substring("refs/tags/v".Length)
           } elseif (-not [string]::IsNullOrWhiteSpace($override)) {
+            $resolvedTag = ""
             $appVersion = $override.Trim().TrimStart('v')
           } else {
-            $appVersion = "1.0.2-ci.${{ github.run_number }}"
+            $resolvedTag = ""
+            $appVersion = "1.1.0-ci.${{ github.run_number }}"
           }
           "app_version=$appVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          Write-Host "Resolved AppVersion: $appVersion"
+          "release_tag=$resolvedTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Resolved AppVersion: $appVersion (ReleaseTag: '$resolvedTag')"
 
       - name: Build self-contained Windows installer
         shell: pwsh
@@ -105,22 +138,28 @@ jobs:
           retention-days: 14
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.version.outputs.release_tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXTRA_RELEASE_NOTES: ${{ inputs.extra_release_notes }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = "${{ steps.version.outputs.release_tag }}"
           $installerPath = "${{ steps.package.outputs.installer_path }}"
           $installerName = "${{ steps.package.outputs.installer_name }}"
           $installerSha256 = "${{ steps.package.outputs.installer_sha256 }}"
           $checksumPath = "${{ steps.package.outputs.checksum_path }}"
 
+          $extraSection = ""
+          if (-not [string]::IsNullOrWhiteSpace($env:EXTRA_RELEASE_NOTES)) {
+            $extraSection = "`n$($env:EXTRA_RELEASE_NOTES.Trim())`n"
+          }
+
           $notes = @"
           ## Snap.Hutao.Wangsheng Funeral Parlor $tag
 
           基于 ``Snap.Hutao.Remastered`` 精简重构的 Windows 本地优先轻量《原神》工具箱，去除全部第三方云服务与重型模块，仅直连米哈游 / 米游社官方接口。
-
+          $extraSection
           ### 下载与校验
 
           - 安装包：``$installerName``（Windows 10/11 x64，内置独立运行环境，无需预装 .NET 桌面运行时）
@@ -132,7 +171,7 @@ jobs:
 
           - **首页与窗口体验**：Win 键样式开始菜单主壳，启动自动居中于当前活动屏幕，快速查看游戏启动、祈愿摘要、当前米游社账号与每日签到状态。
           - **启动游戏与米游社签到**：路径定位、多账号/服务器方案切换、启动参数配置、游戏运行时一键结束进程、米游社扫码登录、启动后台自动校验账号与真实生效的每日签到。
-          - **祈愿记录与官方图标**：内置 C# 原生 GWE 网页缓存抓取内核 + 内嵌离线静态元数据，后台自动从米哈游 / HoYoLAB 官方公开接口缓存缺失的角色/武器图标，支持本地 SQLite 多 UID 归档、UIGF 导入导出与 Excel (``.xlsx``) 导出。
+          - **祈愿记录与自进化元数据**：内置 C# 原生 GWE 网页缓存抓取内核 + 内嵌离线静态元数据，后台自动从米哈游 / HoYoLAB 官方公开接口缓存图标并动态识别新版本角色/武器，新卡池自动兜底判定小保底歪与大保底，配合 GitHub Actions 定期自动归档离线卡池包。
           - **完全独立隔离**：数据与缓存默认存放于 ``%LOCALAPPDATA%\SnapHutao.WangshengFuneralParlor``，与原版 Snap Hutao 互不干扰。
 
           完整变更见 [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/$tag/CHANGELOG.md)。

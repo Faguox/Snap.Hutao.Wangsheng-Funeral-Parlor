@@ -1,0 +1,190 @@
+name: Update Offline Wish Metadata
+
+on:
+  schedule:
+    # Run every 3 days at 04:00 UTC (12:00 CST) to archive new official characters, weapons, and wish banners.
+    - cron: '0 4 */3 * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Validate official APIs and show diff without committing or releasing'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-offline-wish-metadata
+  cancel-in-progress: false
+
+jobs:
+  check-and-update:
+    name: Fetch & Validate Official Wish Metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      changed: ${{ steps.run.outputs.changed }}
+      next_tag: ${{ steps.run.outputs.next_tag }}
+      summary_md: ${{ steps.run.outputs.summary_md }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Run Python updater unit tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
+
+      - name: Fetch official APIs and incrementally update WishMetadata archives
+        id: run
+        env:
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/meta-out
+          EXTRA_ARGS=""
+          if [ "$DRY_RUN" = "true" ]; then
+            EXTRA_ARGS="--dry-run"
+          fi
+
+          python3 scripts/update_wish_metadata.py \
+            $EXTRA_ARGS \
+            --summary-json /tmp/meta-out/summary.json \
+            --summary-md /tmp/meta-out/summary.md
+
+          cat /tmp/meta-out/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+          CHANGED=$(python3 -c 'import json; print("true" if json.load(open("/tmp/meta-out/summary.json"))["changed"] else "false")')
+          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+
+          LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+          NEXT_TAG=$(python3 -c 'import re, sys; m = re.match(r"^v(\d+)\.(\d+)\.(\d+)$", sys.argv[1].strip()); print(f"v{m.group(1)}.{m.group(2)}.{int(m.group(3))+1}" if m else "v1.1.0")' "$LATEST_TAG")
+          echo "next_tag=$NEXT_TAG" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "summary_md<<__EOF_SUMMARY__"
+            cat /tmp/meta-out/summary.md
+            echo "__EOF_SUMMARY__"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Detected changed=$CHANGED, latest_tag=${LATEST_TAG:-none}, next_tag=$NEXT_TAG, dry_run=$DRY_RUN"
+
+      - name: Stage updated metadata archives for Windows verification
+        if: steps.run.outputs.changed == 'true' && inputs.dry_run != true
+        run: |
+          mkdir -p /tmp/meta-payload
+          cp src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Service/Metadata/Provider/Embedded/WishMetadata_CHS.zip /tmp/meta-payload/
+          cp src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Service/Metadata/Provider/Embedded/WishMetadata_EN.zip /tmp/meta-payload/
+
+      - name: Upload staged metadata payload
+        if: steps.run.outputs.changed == 'true' && inputs.dry_run != true
+        uses: actions/upload-artifact@v7
+        with:
+          name: updated-wish-metadata
+          path: /tmp/meta-payload/*.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  verify-and-commit:
+    name: Verify C# Unit Tests & Commit to main
+    needs: check-and-update
+    if: needs.check-and-update.outputs.changed == 'true' && inputs.dry_run != true
+    runs-on: windows-latest
+    timeout-minutes: 20
+    outputs:
+      pushed: ${{ steps.commit.outputs.pushed }}
+      published_tag: ${{ steps.commit.outputs.published_tag }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Download staged metadata archives
+        uses: actions/download-artifact@v7
+        with:
+          name: updated-wish-metadata
+          path: src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Service/Metadata/Provider/Embedded
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11
+
+      - name: Verify full C# unit test suite before pushing
+        shell: pwsh
+        run: |
+          dotnet test src/Snap.Hutao.Remastered/Snap.Hutao.Remastered.Test/Snap.Hutao.Remastered.Test.csproj -c Release -- RunConfiguration.TreatNoTestsAsError=true
+          if ($LASTEXITCODE -ne 0) { throw 'C# unit tests failed on updated metadata archives; aborting push.' }
+
+      - name: Bump version, commit updated metadata, and push release tag
+        id: commit
+        shell: pwsh
+        env:
+          NEXT_TAG: ${{ needs.check-and-update.outputs.next_tag }}
+          SUMMARY_MD: ${{ needs.check-and-update.outputs.summary_md }}
+        run: |
+          $embeddedDir = 'src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Service/Metadata/Provider/Embedded'
+          git add "$embeddedDir/WishMetadata_CHS.zip" "$embeddedDir/WishMetadata_EN.zip"
+
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host 'No staged metadata diff remaining; skipping commit and release.'
+            'pushed=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            exit 0
+          }
+
+          $tag = $env:NEXT_TAG.Trim()
+          $version = $tag.TrimStart('v')
+          git rev-parse -q --verify "refs/tags/$tag" >$null 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            throw "Target tag $tag already exists."
+          }
+
+          # Keep Package.appxmanifest and Installer/installer.iss aligned with the automated release tag.
+          $issPath = 'Installer/installer.iss'
+          $issContent = Get-Content -Path $issPath -Raw -Encoding utf8
+          $issUpdated = [regex]::Replace($issContent, '(#define\s+MyAppVersion\s+")([^"]+)(")', "`${1}$version`${3}", 1)
+          [System.IO.File]::WriteAllText((Resolve-Path $issPath), $issUpdated, (New-Object System.Text.UTF8Encoding($false)))
+
+          $manifestPath = 'src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Package.appxmanifest'
+          $manifestContent = Get-Content -Path $manifestPath -Raw -Encoding utf8
+          $manifestUpdated = [regex]::Replace($manifestContent, '(Version=")(\d+\.\d+\.\d+\.0)(")', "`${1}$version.0`${3}", 1)
+          [System.IO.File]::WriteAllText((Resolve-Path $manifestPath), $manifestUpdated, (New-Object System.Text.UTF8Encoding($false)))
+
+          git add "$issPath" "$manifestPath"
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          $msgFile = Join-Path $env:RUNNER_TEMP 'commit-msg.txt'
+          $commitBody = "chore(metadata): auto-update wish metadata ($tag)`n`n$($env:SUMMARY_MD.Trim())`n"
+          [System.IO.File]::WriteAllText($msgFile, $commitBody, (New-Object System.Text.UTF8Encoding($false)))
+
+          git commit -F $msgFile
+          if ($LASTEXITCODE -ne 0) { throw 'git commit failed.' }
+
+          git tag -a $tag -m "Automated wish metadata update ($tag)"
+          if ($LASTEXITCODE -ne 0) { throw 'git tag failed.' }
+
+          git push origin main $tag
+          if ($LASTEXITCODE -ne 0) { throw 'git push failed.' }
+
+          'pushed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "published_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+  release:
+    name: Build & Publish Automated Release
+    needs: [ check-and-update, verify-and-commit ]
+    if: needs.verify-and-commit.outputs.pushed == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-release.yml
+    with:
+      checkout_ref: refs/tags/${{ needs.verify-and-commit.outputs.published_tag }}
+      release_tag: ${{ needs.verify-and-commit.outputs.published_tag }}
+      extra_release_notes: ${{ needs.check-and-update.outputs.summary_md }}
