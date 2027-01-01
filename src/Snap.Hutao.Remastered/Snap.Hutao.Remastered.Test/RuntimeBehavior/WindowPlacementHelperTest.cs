@@ -1,6 +1,7 @@
 // Copyright (c) DGP Studio. All rights reserved.
 // Licensed under the MIT license.
 
+using Snap.Hutao.Remastered.Core.Setting;
 using Snap.Hutao.Remastered.UI.Windowing;
 
 namespace Snap.Hutao.Remastered.Test.RuntimeBehavior;
@@ -71,5 +72,103 @@ public sealed class WindowPlacementHelperTest
         Assert.AreEqual(720, height);
         Assert.AreEqual(83, x);
         Assert.AreEqual(0, y);
+    }
+
+    [TestMethod]
+    public void CalculateRestoredBoundsPreservesSavedCornerPositionAndSize()
+    {
+        (int x, int y, int width, int height) = WindowPlacementHelper.CalculateRestoredBounds(
+            workX: 0,
+            workY: 0,
+            workWidth: 1920,
+            workHeight: 1032,
+            savedX: 1080,
+            savedY: 48,
+            savedWidth: 800,
+            savedHeight: 600);
+
+        Assert.AreEqual(1080, x);
+        Assert.AreEqual(48, y);
+        Assert.AreEqual(800, width);
+        Assert.AreEqual(600, height);
+    }
+
+    [TestMethod]
+    public void CalculateRestoredBoundsClampsOffScreenPositionAfterMonitorChange()
+    {
+        (int x, int y, int width, int height) = WindowPlacementHelper.CalculateRestoredBounds(
+            workX: 0,
+            workY: 0,
+            workWidth: 1920,
+            workHeight: 1032,
+            savedX: 2500,
+            savedY: 900,
+            savedWidth: 800,
+            savedHeight: 600);
+
+        Assert.AreEqual(1120, x);
+        Assert.AreEqual(432, y);
+        Assert.AreEqual(800, width);
+        Assert.AreEqual(600, height);
+    }
+
+    [TestMethod]
+    public void CalculateRestoredBoundsSupportsNegativeCoordinateSecondaryMonitor()
+    {
+        (int x, int y, int width, int height) = WindowPlacementHelper.CalculateRestoredBounds(
+            workX: -2560,
+            workY: 0,
+            workWidth: 2560,
+            workHeight: 1392,
+            savedX: -900,
+            savedY: 120,
+            savedWidth: 800,
+            savedHeight: 600);
+
+        Assert.AreEqual(-900, x);
+        Assert.AreEqual(120, y);
+        Assert.AreEqual(800, width);
+        Assert.AreEqual(600, height);
+    }
+
+    [TestMethod]
+    public void LocalSettingsJsonReadsPersistedRectPointAndSizeDictionaries()
+    {
+        const string settingsJson = """
+            {
+              "Snap::Hutao::UI::Windowing::Placement::CompactWebView2Window": {
+                "X": 1080,
+                "Y": 48.5,
+                "Width": 800,
+                "Height": 600
+              },
+              "SamplePoint": { "X": -120, "Y": 64 },
+              "SampleSize": { "Width": 640, "Height": 480 },
+              "InvalidRect": { "X": 10, "Y": 20, "Width": -5, "Height": 100 }
+            }
+            """;
+
+        Dictionary<string, object?> deserialized = LocalSettingsJson.Deserialize(settingsJson);
+
+        Assert.IsInstanceOfType<IReadOnlyDictionary<string, object?>>(deserialized["Snap::Hutao::UI::Windowing::Placement::CompactWebView2Window"]);
+        IReadOnlyDictionary<string, object?> rectDict = (IReadOnlyDictionary<string, object?>)deserialized["Snap::Hutao::UI::Windowing::Placement::CompactWebView2Window"]!;
+        Assert.IsTrue(LocalSettingsJson.TryReadRectValues(rectDict, out double rx, out double ry, out double rw, out double rh));
+        Assert.AreEqual(1080d, rx);
+        Assert.AreEqual(48.5d, ry);
+        Assert.AreEqual(800d, rw);
+        Assert.AreEqual(600d, rh);
+
+        IReadOnlyDictionary<string, object?> pointDict = (IReadOnlyDictionary<string, object?>)deserialized["SamplePoint"]!;
+        Assert.IsTrue(LocalSettingsJson.TryReadPointValues(pointDict, out double px, out double py));
+        Assert.AreEqual(-120d, px);
+        Assert.AreEqual(64d, py);
+
+        IReadOnlyDictionary<string, object?> sizeDict = (IReadOnlyDictionary<string, object?>)deserialized["SampleSize"]!;
+        Assert.IsTrue(LocalSettingsJson.TryReadSizeValues(sizeDict, out double sw, out double sh));
+        Assert.AreEqual(640d, sw);
+        Assert.AreEqual(480d, sh);
+
+        IReadOnlyDictionary<string, object?> invalidDict = (IReadOnlyDictionary<string, object?>)deserialized["InvalidRect"]!;
+        Assert.IsFalse(LocalSettingsJson.TryReadRectValues(invalidDict, out _, out _, out _, out _));
     }
 }

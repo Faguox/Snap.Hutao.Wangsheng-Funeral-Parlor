@@ -148,12 +148,12 @@ jobs:
           # Keep Package.appxmanifest and Installer/installer.iss aligned with the automated release tag.
           $issPath = 'Installer/installer.iss'
           $issContent = Get-Content -Path $issPath -Raw -Encoding utf8
-          $issUpdated = [regex]::Replace($issContent, '(#define\s+MyAppVersion\s+")([^"]+)(")', "`${1}$version`${3}", 1)
+          $issUpdated = ([regex]'(#define\s+MyAppVersion\s+")([^"]+)(")').Replace($issContent, "`${1}$version`${3}", 1)
           [System.IO.File]::WriteAllText((Resolve-Path $issPath), $issUpdated, (New-Object System.Text.UTF8Encoding($false)))
 
           $manifestPath = 'src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Package.appxmanifest'
           $manifestContent = Get-Content -Path $manifestPath -Raw -Encoding utf8
-          $manifestUpdated = [regex]::Replace($manifestContent, '(Version=")(\d+\.\d+\.\d+\.0)(")', "`${1}$version.0`${3}", 1)
+          $manifestUpdated = ([regex]'(\sVersion=")(\d+\.\d+\.\d+\.0)(")').Replace($manifestContent, "`${1}$version.0`${3}", 1)
           [System.IO.File]::WriteAllText((Resolve-Path $manifestPath), $manifestUpdated, (New-Object System.Text.UTF8Encoding($false)))
 
           git add "$issPath" "$manifestPath"

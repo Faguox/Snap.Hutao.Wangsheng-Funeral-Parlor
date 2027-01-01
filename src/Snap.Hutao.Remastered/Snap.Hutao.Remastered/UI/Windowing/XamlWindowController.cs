@@ -26,6 +26,8 @@ using Windows.Graphics;
 using Windows.UI;
 using WinRT;
 using AppWindowTitleBar = Microsoft.UI.Windowing.AppWindowTitleBar;
+using GuideWindow = Snap.Hutao.Remastered.UI.Xaml.View.Window.GuideWindow;
+using MainWindow = Snap.Hutao.Remastered.UI.Xaml.View.Window.MainWindow;
 
 namespace Snap.Hutao.Remastered.UI.Windowing;
 
@@ -175,13 +177,20 @@ public sealed class XamlWindowController
     {
         string key = GetWindowPlacementKey(window);
         Rect saved = LocalSetting.Get(key, new Rect(0, 0, 0, 0));
+        bool hasSavedBounds = saved.Width > 0 && saved.Height > 0;
 
-        if (window is IXamlWindowHasInitSize)
+        // Always center the main shell and first-run guide on the active display;
+        // auxiliary windows (such as CompactWebView2Window) restore their persisted
+        // position and size, centering only on their very first open before placement exists.
+        bool shouldCenter = window is MainWindow or GuideWindow
+            || (!hasSavedBounds && window is IXamlWindowHasInitSize);
+
+        if (shouldCenter)
         {
             DisplayArea displayArea = GetCurrentDisplayArea(window);
             SizeInt32 currentSize = window.AppWindow.Size;
-            int desiredWidth = saved.Width > 0 ? (int)Math.Round(saved.Width) : currentSize.Width;
-            int desiredHeight = saved.Height > 0 ? (int)Math.Round(saved.Height) : currentSize.Height;
+            int desiredWidth = hasSavedBounds ? (int)Math.Round(saved.Width) : currentSize.Width;
+            int desiredHeight = hasSavedBounds ? (int)Math.Round(saved.Height) : currentSize.Height;
 
             RectInt32 outerBounds = displayArea.OuterBounds;
             RectInt32 workArea = displayArea.WorkArea;
@@ -229,20 +238,24 @@ public sealed class XamlWindowController
             return;
         }
 
-        if (saved.Width <= 0 || saved.Height <= 0)
+        if (!hasSavedBounds)
         {
             return;
         }
 
         RectInt32 savedBounds = new((int)Math.Round(saved.X), (int)Math.Round(saved.Y), (int)Math.Round(saved.Width), (int)Math.Round(saved.Height));
         RectInt32 savedWorkArea = DisplayArea.GetFromRect(savedBounds, DisplayAreaFallback.Primary).WorkArea;
-        int restoredWidth = Math.Clamp(savedBounds.Width, 320, savedWorkArea.Width);
-        int restoredHeight = Math.Clamp(savedBounds.Height, 240, savedWorkArea.Height);
-        int restoredX = Math.Clamp(savedBounds.X, savedWorkArea.X, savedWorkArea.X + savedWorkArea.Width - restoredWidth);
-        int restoredY = Math.Clamp(savedBounds.Y, savedWorkArea.Y, savedWorkArea.Y + savedWorkArea.Height - restoredHeight);
+        (int restoredX, int restoredY, int restoredWidth, int restoredHeight) = WindowPlacementHelper.CalculateRestoredBounds(
+            savedWorkArea.X,
+            savedWorkArea.Y,
+            savedWorkArea.Width,
+            savedWorkArea.Height,
+            savedBounds.X,
+            savedBounds.Y,
+            savedBounds.Width,
+            savedBounds.Height);
 
-        window.AppWindow.Move(new PointInt32(restoredX, restoredY));
-        window.AppWindow.Resize(new SizeInt32(restoredWidth, restoredHeight));
+        window.AppWindow.MoveAndResize(new RectInt32(restoredX, restoredY, restoredWidth, restoredHeight));
 
         if (LocalSetting.Get($"{key}::Maximized", false) && window.AppWindow.Presenter is OverlappedPresenter presenter)
         {
@@ -354,6 +367,9 @@ public sealed class XamlWindowController
 
         if (!closing)
         {
+            // Persist placement while the native window is still intact before async XAML teardown.
+            SaveWindowPlacement(window);
+
             // Closed is cancelable. Keep the native island/dispatcher alive until
             // XAML descendants have detached their behaviors and async callbacks.
             closing = true;
@@ -369,8 +385,6 @@ public sealed class XamlWindowController
             xamlWindow.TitleBarCaptionAccess.ActualThemeChanged -= UpdateTitleButtonColor;
             xamlWindow.TitleBarCaptionAccess.SizeChanged -= OnWindowSizeChanged;
         }
-
-        SaveWindowPlacement(window);
 
         // Dispose components
         subclass.Dispose();

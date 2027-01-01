@@ -39,6 +39,106 @@ internal static class LocalSettingsJson
         writer.WriteEndObject();
     }
 
+    public static bool TryReadRectValues(IReadOnlyDictionary<string, object?> dict, out double x, out double y, out double width, out double height)
+    {
+        if (TryGetFiniteDouble(dict, "X", out x)
+            && TryGetFiniteDouble(dict, "Y", out y)
+            && TryGetFiniteDouble(dict, "Width", out width)
+            && TryGetFiniteDouble(dict, "Height", out height)
+            && width >= 0
+            && height >= 0)
+        {
+            return true;
+        }
+
+        x = 0;
+        y = 0;
+        width = 0;
+        height = 0;
+        return false;
+    }
+
+    public static bool TryReadPointValues(IReadOnlyDictionary<string, object?> dict, out double x, out double y)
+    {
+        if (TryGetFiniteDouble(dict, "X", out x) && TryGetFiniteDouble(dict, "Y", out y))
+        {
+            return true;
+        }
+
+        x = 0;
+        y = 0;
+        return false;
+    }
+
+    public static bool TryReadSizeValues(IReadOnlyDictionary<string, object?> dict, out double width, out double height)
+    {
+        if (TryGetFiniteDouble(dict, "Width", out width)
+            && TryGetFiniteDouble(dict, "Height", out height)
+            && width >= 0
+            && height >= 0)
+        {
+            return true;
+        }
+
+        width = 0;
+        height = 0;
+        return false;
+    }
+
+    private static bool TryGetFiniteDouble(IReadOnlyDictionary<string, object?> dict, string key, out double result)
+    {
+        if (!dict.TryGetValue(key, out object? raw))
+        {
+            foreach (KeyValuePair<string, object?> item in dict)
+            {
+                if (string.Equals(item.Key, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    raw = item.Value;
+                    break;
+                }
+            }
+        }
+
+        if (raw is null)
+        {
+            result = 0;
+            return false;
+        }
+
+        try
+        {
+            double parsed = raw switch
+            {
+                double d => d,
+                float f => f,
+                int i => i,
+                long l => l,
+                uint u => u,
+                ulong ul => ul,
+                short s => s,
+                ushort us => us,
+                byte b => b,
+                sbyte sb => sb,
+                decimal dec => (double)dec,
+                string text when double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double strVal) => strVal,
+                _ => double.NaN,
+            };
+
+            if (double.IsFinite(parsed))
+            {
+                result = parsed;
+                return true;
+            }
+        }
+        catch
+        {
+            // Fall through to failure.
+        }
+
+        result = 0;
+        return false;
+    }
+
     private static object? ReadValue(JsonElement element)
     {
         // Preserve the existing cache representation and legacy unsupported-array behavior.

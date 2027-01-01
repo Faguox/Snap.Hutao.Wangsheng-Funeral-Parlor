@@ -170,6 +170,33 @@ public static class LocalSetting
                         return typedValue;
                     }
 
+                    if (value is IReadOnlyDictionary<string, object?> dictValue)
+                    {
+                        if (typeof(T) == typeof(Windows.Foundation.Rect)
+                            && LocalSettingsJson.TryReadRectValues(dictValue, out double rectX, out double rectY, out double rectW, out double rectH))
+                        {
+                            Windows.Foundation.Rect restoredRect = new(rectX, rectY, rectW, rectH);
+                            cache[key] = restoredRect;
+                            return (T)(object)restoredRect;
+                        }
+
+                        if (typeof(T) == typeof(Windows.Foundation.Point)
+                            && LocalSettingsJson.TryReadPointValues(dictValue, out double pointX, out double pointY))
+                        {
+                            Windows.Foundation.Point restoredPoint = new(pointX, pointY);
+                            cache[key] = restoredPoint;
+                            return (T)(object)restoredPoint;
+                        }
+
+                        if (typeof(T) == typeof(Windows.Foundation.Size)
+                            && LocalSettingsJson.TryReadSizeValues(dictValue, out double sizeW, out double sizeH))
+                        {
+                            Windows.Foundation.Size restoredSize = new(sizeW, sizeH);
+                            cache[key] = restoredSize;
+                            return (T)(object)restoredSize;
+                        }
+                    }
+
                     // Type mismatch (e.g. loaded as different numeric type), try to convert
                     try
                     {

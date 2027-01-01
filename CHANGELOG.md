@@ -2,6 +2,21 @@
 
 All notable changes to **Snap.Hutao.Wangsheng Funeral Parlor** will be documented in this file.
 
+## [1.1.2] - 2027-01-01
+
+### 修复
+
+- **修复紧凑网页窗口每次打开都强制居中、不记住上次位置与尺寸的问题**：
+  - 收窄 [`XamlWindowController.RestoreWindowPlacement`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/UI/Windowing/XamlWindowController.cs) 的强制居中条件为仅限 [`MainWindow`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/UI/Xaml/View/Window/MainWindow.xaml.cs) 与 [`GuideWindow`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/UI/Xaml/View/Window/GuideWindow.xaml.cs)；[`CompactWebView2Window`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/UI/Xaml/View/Window/WebView2/CompactWebView2Window.xaml.cs) 等辅助窗口仅在首次从未打开过时居中一次，之后完全按原版逻辑原地原尺寸恢复（并经 [`WindowPlacementHelper.CalculateRestoredBounds`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/UI/Windowing/WindowPlacementHelper.cs) 做显示器工作区越界保护），关闭窗口时在异步卸载 XAML 前立即保存位置。
+  - 修复非打包（Unpackaged）模式下 [`LocalSetting.FileSettingsStore`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered/Core/Setting/LocalSetting.cs) 重启后无法将 `settings.json` 中的 JSON 对象反序列化回 `Windows.Foundation.Rect` / `Point` / `Size` 导致跨重启丢失所有窗口位置与尺寸记忆的底层缺陷，并补齐 [`WindowPlacementHelperTest`](src/Snap.Hutao.Remastered/Snap.Hutao.Remastered.Test/RuntimeBehavior/WindowPlacementHelperTest.cs) 单元测试。
+  - 修复自动发版工作流 [`.github/workflows/update-metadata.yml`](.github/workflows/update-metadata.yml) 中 `[regex]::Replace(..., 1)` 误将 `Package.appxmanifest` 的 `TargetDeviceFamily MinVersion` 一并改写的问题，并恢复 `MinVersion="10.0.19041.0"`。
+
+## [1.1.1] - 2026-12-31
+
+### 元数据自动更新
+
+- 由 GitHub Actions 自动归档 7.3 版本下半 3 期官方祈愿卡池（`炽天的默想曲`、`北风的凯旋歌`、`神铸赋形`）至内嵌 `WishMetadata_CHS.zip` 与 `WishMetadata_EN.zip`。
+
 ## [1.1.0] - 2026-12-30
 
 ### 新增

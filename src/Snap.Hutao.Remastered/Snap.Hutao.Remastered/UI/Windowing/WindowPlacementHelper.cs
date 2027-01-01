@@ -44,4 +44,32 @@ public static class WindowPlacementHelper
 
         return (x, y, width, height);
     }
+
+    /// <summary>
+    /// Clamps a previously persisted window rectangle safely inside the target display's work area
+    /// while preserving the user's chosen position and size whenever they fit on screen.
+    /// </summary>
+    public static (int X, int Y, int Width, int Height) CalculateRestoredBounds(
+        int workX,
+        int workY,
+        int workWidth,
+        int workHeight,
+        int savedX,
+        int savedY,
+        int savedWidth,
+        int savedHeight)
+    {
+        int clampedMinWidth = Math.Min(MinWindowWidth, Math.Max(1, workWidth));
+        int clampedMinHeight = Math.Min(MinWindowHeight, Math.Max(1, workHeight));
+        int width = Math.Clamp(savedWidth, clampedMinWidth, Math.Max(clampedMinWidth, workWidth));
+        int height = Math.Clamp(savedHeight, clampedMinHeight, Math.Max(clampedMinHeight, workHeight));
+
+        int maxX = Math.Max(workX, workX + workWidth - width);
+        int maxY = Math.Max(workY, workY + workHeight - height);
+
+        int x = Math.Clamp(savedX, workX, maxX);
+        int y = Math.Clamp(savedY, workY, maxY);
+
+        return (x, y, width, height);
+    }
 }
